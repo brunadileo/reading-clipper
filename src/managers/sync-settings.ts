@@ -18,13 +18,29 @@ const ORIGINS: Record<SyncService, string[]> = {
 	instagram: ['https://www.instagram.com/*', 'https://i.instagram.com/*'],
 	youtube: ['https://www.youtube.com/*'],
 	medium: ['https://medium.com/*', 'https://*.medium.com/*'],
+	// READ-581. X also needs its script host, where the page's own call ids are read.
+	reddit: ['https://www.reddit.com/*'],
+	x: ['https://x.com/*', 'https://abs.twimg.com/*'],
+	// The static host serves the page's scripts, where the paging query's id is read (no cookies go there).
+	threads: ['https://www.threads.com/*', 'https://static.cdninstagram.com/*'],
+	linkedin: ['https://www.linkedin.com/*'],
+	tiktok: ['https://www.tiktok.com/*'],
 };
+// READ-581: the networks run by sync-list.ts, in row order.
+const LIST_SERVICES: SyncService[] = ['reddit', 'x', 'threads', 'linkedin', 'tiktok'];
+// Only from a button, never on the timer.
+const BUTTON_ONLY: SyncService[] = ['medium', 'linkedin'];
+export const LIST_FIRST_RUN_QUESTION = 'The first sync takes up to 100 saves from each list, and each one gets a summary from your OpenRouter key.';
 // YouTube also needs the optional `cookies` permission (for the SAPISIDHASH header
 // of the paging call). It is asked in the same prompt as the site access.
 // Shown before the first run and before Load older (READ-36 choice 12).
 const MEDIUM_COST_WARNING = `Up to ${MEDIUM_RUN_POSTS} articles will each get a summary from your OpenRouter key.`;
-const PERMISSIONS: Partial<Record<SyncService, string[]>> = { youtube: ['cookies'] };
-const NAMES: Record<SyncService, string> = { substack: 'Substack', instagram: 'Instagram', youtube: 'YouTube', medium: 'Medium' };
+// READ-581: X and LinkedIn need it too, for the csrf value their own pages send (ct0, JSESSIONID).
+const PERMISSIONS: Partial<Record<SyncService, string[]>> = { youtube: ['cookies'], x: ['cookies'], linkedin: ['cookies'] };
+const NAMES: Record<SyncService, string> = {
+	substack: 'Substack', instagram: 'Instagram', youtube: 'YouTube', medium: 'Medium',
+	reddit: 'Reddit', x: 'X', threads: 'Threads', linkedin: 'LinkedIn', tiktok: 'TikTok',
+};
 
 const store = {
 	async get(key: string) {
@@ -45,7 +61,7 @@ export function describeSyncStatus(service: SyncService, s: SyncState, now: numb
 	if (s.signedOut) return `Sign in to ${name} in this browser, then press Sync.`;
 	if (s.lastError) return `Last sync failed: ${s.lastError}`;
 	if (s.lastSuccess === null) {
-		return service === 'medium'
+		return BUTTON_ONLY.includes(service)
 			? 'Turned on. It only runs when you press Sync here or Sync now above.'
 			: 'Turned on. Runs with the next sync, or press Sync.';
 	}
@@ -67,7 +83,41 @@ export function switchOnQuestion(service: SyncService, youtubeNeverRan: boolean)
 		return warning ? `${warning}\n\nUp to ${IG_FIRST_RUN_POSTS} posts on the first sync. Turn Instagram on?` : null;
 	}
 	if (service === 'youtube' && youtubeNeverRan) return `${costWarning(FIRST_RUN_VIDEOS)}\n\nTurn YouTube on?`;
+	if (LIST_SERVICES.includes(service)) return `${LIST_FIRST_RUN_QUESTION}\n\nTurn ${NAMES[service]} on?`;
 	return null;
+}
+
+// READ-581: X's own switches. Threads is on unless it was switched off; likes is off unless switched on.
+const X_OPTIONS = [['likes', false], ['threads', true]] as const;
+
+function refreshXExtras(state: SyncState): void {
+	const extras = document.getElementById('sync-x-extras');
+	if (extras) extras.hidden = !state.enabled;
+	for (const [key, fallback] of X_OPTIONS) {
+		const box = document.getElementById(`sync-x-${key}`) as HTMLInputElement | null;
+		if (!box) continue;
+		box.checked = state.options?.[key] ?? fallback;
+		box.closest('.checkbox-container')?.classList.toggle('is-enabled', box.checked);
+	}
+}
+
+function setupXExtras(status: HTMLElement | null): void {
+	for (const [key] of X_OPTIONS) {
+		const box = document.getElementById(`sync-x-${key}`) as HTMLInputElement | null;
+		box?.addEventListener('change', async () => {
+			// Likes can be thousands of posts, each one a summary: say so before it is on.
+			if (key === 'likes' && box.checked && !window.confirm(`${LIST_FIRST_RUN_QUESTION}\n\nBring in your likes too?`)) {
+				box.checked = false;
+				return;
+			}
+			const res: any = await browser.runtime.sendMessage({ action: 'syncSetOption', service: 'x', option: key, value: box.checked }).catch(() => null);
+			if (!res?.ok) {
+				box.checked = !box.checked;
+				if (status) status.textContent = 'Could not save that setting. Reopen this page and try again.';
+			}
+			await refresh('x');
+		});
+	}
 }
 
 // Read inside the click that turns YouTube on, where nothing can be awaited first.
@@ -100,6 +150,7 @@ function refreshYoutubeExtras(state: SyncState): void {
 async function refresh(service: SyncService): Promise<void> {
 	const state = await loadState(store, service);
 	if (service === 'youtube') refreshYoutubeExtras(state);
+	if (service === 'x') refreshXExtras(state);
 	const toggle = document.getElementById(`sync-${service}-toggle`) as HTMLInputElement | null;
 	const status = document.getElementById(`sync-${service}-status`);
 	const older = document.getElementById(`sync-${service}-older`) as HTMLButtonElement | null;
@@ -147,7 +198,9 @@ function setupService(service: SyncService): void {
 				if (status) {
 					status.textContent = service === 'youtube'
 						? "YouTube sync needs access to YouTube's site and to your YouTube sign-in cookie in this browser. It stays off."
-						: `${NAMES[service]} sync needs access to ${NAMES[service]}'s site. It stays off.`;
+						: permissions
+							? `${NAMES[service]} sync needs access to ${NAMES[service]}'s site and to its cookies in this browser. It stays off.`
+							: `${NAMES[service]} sync needs access to ${NAMES[service]}'s site. It stays off.`;
 				}
 				return;
 			}
@@ -188,6 +241,7 @@ function setupService(service: SyncService): void {
 	});
 
 	if (service === 'youtube') setupYoutubeExtras(status);
+	if (service === 'x') setupXExtras(status);
 	// Each row's own Sync button: that service alone, then the finish job.
 	const run = document.getElementById(`sync-${service}-run`) as HTMLButtonElement | null;
 	run?.addEventListener('click', async () => {
@@ -329,12 +383,23 @@ function setupSchedule(): void {
 // is hidden and the finisher row takes the second number.
 // Medium (READ-36) is hidden there too, and on builds without the offscreen
 // document it needs to read articles (Firefox, Safari).
-const SERVICES: SyncService[] = IS_STORE_BUILD ? ['substack'] : ['substack', 'instagram', ...(offscreenSupported() ? (['medium'] as const) : []), 'youtube'];
+// READ-581: the five social networks are hidden in the store build as well.
+const SERVICES: SyncService[] = IS_STORE_BUILD ? ['substack'] : ['substack', 'instagram', ...(offscreenSupported() ? (['medium'] as const) : []), 'youtube', ...LIST_SERVICES];
+
+/** Numbers the rows that are shown, top to bottom, after the hidden ones are out. */
+function renumberRows(): void {
+	let n = 0;
+	document.querySelectorAll<HTMLElement>('.sync-service').forEach((row) => {
+		if (row.style.display === 'none') return;
+		const num = row.querySelector('.lr-num');
+		if (num) num.textContent = String(++n);
+	});
+}
 
 export function initializeSyncSettings(): void {
 	setupSchedule();
 	if (IS_STORE_BUILD) {
-		for (const hidden of ['instagram', 'youtube']) {
+		for (const hidden of ['instagram', 'youtube', ...LIST_SERVICES]) {
 			(document.querySelector(`.sync-service[data-service="${hidden}"]`) as HTMLElement | null)?.style.setProperty('display', 'none');
 		}
 		const num = document.getElementById('finish-num');
@@ -347,6 +412,7 @@ export function initializeSyncSettings(): void {
 		const ytNum = document.getElementById('youtube-num');
 		if (ytNum && !IS_STORE_BUILD) ytNum.textContent = '4';
 	}
+	renumberRows();
 	SERVICES.forEach(setupService);
 	// Background runs change the saved state while this page is open.
 	browser.storage.onChanged.addListener((_changes, area) => {

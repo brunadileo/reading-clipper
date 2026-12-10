@@ -15,6 +15,13 @@ import { readYouTubeTranscript } from './youtube-transcript';
 import { buildAuthorization } from './sapisid-hash';
 import { runMediumSync, type MediumRunResult } from './medium-sync';
 import { closeLeftoverMediumWindow, makeMediumDeps, releaseMediumOffscreen } from './medium-runner';
+import { closePageFetchTab, pageFetch, pageRead } from './page-fetch';
+import { runRedditSync } from './reddit-sync';
+import { runXSync } from './x-sync';
+import { runThreadsSync } from './threads-sync';
+import { runLinkedinSync } from './linkedin-sync';
+import { runTiktokSync } from './tiktok-sync';
+import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported, ownPageSender, runFinish, trustedSender } from './waiting-runner';
 import { isEnabled, loadFinishState } from './waiting-finisher';
 import {
@@ -54,10 +61,61 @@ function makeDeps(service: SyncService): SyncDeps {
 				// value yet: the server shows it as a token save (plan choice 5).
 				source: service,
 				via: service === 'youtube' ? undefined : `${service}-saved`,
+				tags: post.tags,
 			});
 			return postCapture(body, settings.captureUrl, settings.token);
 		},
+		cookie: readCookie,
+		pageFetch,
+		pageRead,
 	};
+}
+
+/**
+ * READ-581: one cookie of a site, for the csrf header X and LinkedIn ask for.
+ * Needs the optional `cookies` permission; without it chrome.cookies is absent
+ * and the sync reports "sign in". The value is handed to the sync only, which
+ * sends it back to the same site.
+ */
+async function readCookie(url: string, name: string): Promise<string | null> {
+	const api = typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined;
+	if (!api?.get) return null;
+	try {
+		const found = await api.get({ url, name });
+		return typeof found?.value === 'string' && found.value ? found.value : null;
+	} catch {
+		return null;
+	}
+}
+
+// READ-581: the networks run by sync-list.ts. LinkedIn is strict about automated
+// reading, so it runs only from a button, like Medium.
+type ListService = 'reddit' | 'x' | 'threads' | 'linkedin' | 'tiktok';
+const LIST_SERVICES: Record<ListService, { name: string; buttonOnly?: boolean; run: (deps: SyncDeps, kind: ListRunKind) => Promise<ListRunResult & { threadsMissed?: number }> }> = {
+	reddit: { name: 'Reddit', run: runRedditSync },
+	x: { name: 'X', run: runXSync },
+	threads: { name: 'Threads', run: runThreadsSync },
+	linkedin: { name: 'LinkedIn', buttonOnly: true, run: runLinkedinSync },
+	tiktok: { name: 'TikTok', run: runTiktokSync },
+};
+const isListService = (id: string): id is ListService => Object.prototype.hasOwnProperty.call(LIST_SERVICES, id);
+
+/** Pure: the result line of a list sync. A stop keeps what was saved before it. */
+export function listLine(name: string, r: ListRunResult & { threadsMissed?: number }): string {
+	if (r.stopped === 'signed-out') return `sign in to ${name} in this browser`;
+	const saved = `${r.sent} saved`;
+	if (r.stopped) return `${r.message ?? `stopped (${r.stopped})`}${r.sent ? ` (${saved})` : ''}`;
+	return r.threadsMissed ? `${saved}, ${r.threadsMissed} without the rest of the thread` : saved;
+}
+
+async function runList(service: ListService, kind: ListRunKind): Promise<string> {
+	const def = LIST_SERVICES[service];
+	try {
+		return listLine(def.name, await def.run(makeDeps(service), kind));
+	} finally {
+		// A background tab opened for a request sent from the site's own page (Threads).
+		await closePageFetchTab().catch(() => {});
+	}
 }
 
 /**
@@ -76,7 +134,7 @@ function makeYoutubeDeps(): YoutubeDeps {
 	};
 }
 
-const SYNC_SERVICES: SyncService[] = ['substack', 'instagram', 'youtube', 'medium'];
+const SYNC_SERVICES: SyncService[] = ['substack', 'instagram', 'youtube', 'medium', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'];
 
 const alarms = () => (typeof chrome !== 'undefined' ? (chrome as any).alarms : undefined);
 
@@ -175,6 +233,12 @@ function buildJobs(manual: boolean): SyncJob[] {
 				return st.lastResult ?? `${r.sent} saved`;
 			},
 		},
+		...(Object.keys(LIST_SERVICES) as ListService[]).map((id): SyncJob => ({
+			id,
+			name: LIST_SERVICES[id].name,
+			enabled: LIST_SERVICES[id].buttonOnly ? manualOnly(manual, () => isOn(id)) : () => isOn(id),
+			run: () => runList(id, 'sync'),
+		})),
 	];
 	return jobs.sort((a, b) => JOB_ORDER.indexOf(a.id as (typeof JOB_ORDER)[number]) - JOB_ORDER.indexOf(b.id as (typeof JOB_ORDER)[number]));
 }
@@ -220,7 +284,7 @@ export function isRowSyncRequest(req: { action?: string; service?: unknown; kind
 }
 
 /** Load older (one service) or the web's Finish now (the finish job only), under the same lock. */
-export function runOne(id: 'finish' | 'substack' | 'instagram' | 'medium' | 'youtube', trigger: 'older' | 'finish-now' | 'finish-push' | 'now') {
+export function runOne(id: 'finish' | SyncService, trigger: 'older' | 'finish-now' | 'finish-push' | 'now') {
 	if (trigger === 'now' && id !== 'finish') {
 		// A service row's own Sync (READ-250): that service as a manual run, then finish, one locked sequence that leaves the schedule clock alone.
 		const manualJobs = buildJobs(true);
@@ -254,6 +318,10 @@ export function runOne(id: 'finish' | 'substack' | 'instagram' | 'medium' | 'you
 			const r = await runInstagramSync(makeAdminDeps('instagram'), 'older');
 			return r.stopped ? (r.message ?? `stopped (${r.stopped})`) : `${r.sent} saved${r.message ? `. ${r.message}` : ''}`;
 		};
+	} else if (isListService(id)) {
+		// Load older is a press, so the button-only rule does not apply.
+		job.enabled = () => isOn(id);
+		job.run = () => runList(id, 'older');
 	} else if (id === 'youtube') {
 		job.run = async () => {
 			const r = await runYoutubeSync(makeYoutubeDeps(), 'older');
@@ -331,6 +399,19 @@ export function initSyncRunner(): void {
 		// A service row's own Sync button (READ-250): that service then finish, never from the timer.
 		if (req.action === 'syncRun' && isRowSyncRequest(req)) {
 			return fromSettings ? reply(runOne(req.service as SyncService, 'now')) : undefined;
+		}
+		// READ-581: a network's own switches (X: likes, threads). Only true or false is kept.
+		if (req.action === 'syncSetOption' && isListService(String(req.service)) && typeof (req as any).option === 'string') {
+			if (!fromSettings) return undefined;
+			const service = req.service as SyncService;
+			const option = String((req as any).option).slice(0, 40);
+			return reply((async () => {
+				const state = await loadState(store, service);
+				// A run holds its own copy of the state and saves it at the end, which would undo this.
+				if (state.running && Date.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) throw new Error('A sync is running. Try again when it ends.');
+				state.options = { ...(state.options ?? {}), [option]: (req as any).value === true };
+				await saveState(store, service, state);
+			})());
 		}
 		// YouTube settings: check a pasted playlist (title or the reason it fails).
 		if (req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {

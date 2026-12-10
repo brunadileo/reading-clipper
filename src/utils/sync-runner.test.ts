@@ -25,6 +25,14 @@ vi.mock('./medium-sync', async (orig) => ({
 	...(await orig<typeof import('./medium-sync')>()),
 	runMediumSync: vi.fn(async (_d: unknown, kind: string) => { calls.push(`medium:${kind}`); return { sent: 1, linkOnly: 0, stopped: null }; }),
 }));
+// READ-581: the five list networks, each a spy that records its run kind.
+const listResult = vi.hoisted(() => (name: string) => vi.fn(async (_d: unknown, kind: string) => { calls.push(`${name}:${kind}`); return { sent: 2, stopped: null, message: null }; }));
+vi.mock('./page-fetch', () => ({ pageFetch: vi.fn(), pageRead: vi.fn(), closePageFetchTab: vi.fn(async () => {}) }));
+vi.mock('./reddit-sync',() => ({ runRedditSync: listResult('reddit') }));
+vi.mock('./x-sync', () => ({ runXSync: listResult('x') }));
+vi.mock('./threads-sync', () => ({ runThreadsSync: listResult('threads') }));
+vi.mock('./linkedin-sync', () => ({ runLinkedinSync: listResult('linkedin') }));
+vi.mock('./tiktok-sync', () => ({ runTiktokSync: listResult('tiktok') }));
 vi.mock('./medium-runner', () => ({
 	closeLeftoverMediumWindow: vi.fn(),
 	makeMediumDeps: vi.fn((d: unknown) => d),
@@ -48,7 +56,7 @@ vi.mock('./waiting-runner', async (orig) => ({
 	runFinish: vi.fn(async (kind: string) => { calls.push(`finish:${kind}`); return { finished: 0, membersOnly: 0, unreadable: 0 }; }),
 }));
 
-import { initSyncRunner, isRowSyncRequest, runOne } from './sync-runner';
+import { initSyncRunner, isRowSyncRequest, listLine, runOne } from './sync-runner';
 
 beforeEach(() => { calls.length = 0; seq.length = 0; ownPage = true; });
 
@@ -90,6 +98,32 @@ describe('row Sync message whitelist (READ-250 choice 4)', () => {
 		expect(isRowSyncRequest({ action: 'syncRun', service: 'twitter', kind: 'now' })).toBe(false);
 		expect(isRowSyncRequest({ action: 'syncRun', service: 'medium', kind: 'other' })).toBe(false);
 		expect(isRowSyncRequest({ action: 'syncNow', service: 'medium', kind: 'now' })).toBe(false);
+	});
+});
+
+describe('the five social networks (READ-581)', () => {
+	const LIST = ['reddit', 'x', 'threads', 'linkedin', 'tiktok'] as const;
+	for (const service of LIST) {
+		it(`${service}: its own Sync runs it as a sync, then finish`, async () => {
+			await runOne(service, 'now');
+			expect(seq[0].jobs.map((j) => j.id)).toEqual([service, 'finish']);
+			expect(await seq[0].jobs[0].run()).toBe('2 saved');
+			expect(calls).toEqual([`${service}:sync`]);
+			expect(isRowSyncRequest({ action: 'syncRun', service, kind: 'now' })).toBe(true);
+		});
+		it(`${service}: Load older runs it alone as older`, async () => {
+			await runOne(service, 'older');
+			expect(seq[0].jobs.map((j) => j.id)).toEqual([service]);
+			await seq[0].jobs[0].run();
+			expect(calls).toEqual([`${service}:older`]);
+		});
+	}
+	it('words a stop, a sign-out and missed threads', () => {
+		expect(listLine('X', { sent: 3, stopped: null, message: null })).toBe('3 saved');
+		expect(listLine('X', { sent: 3, stopped: null, message: null, threadsMissed: 2 })).toBe('3 saved, 2 without the rest of the thread');
+		expect(listLine('Reddit', { sent: 0, stopped: 'signed-out', message: 'Sign in to Reddit in this browser' })).toBe('sign in to Reddit in this browser');
+		expect(listLine('TikTok', { sent: 0, stopped: 'error', message: 'TikTok did not answer.' })).toBe('TikTok did not answer.');
+		expect(listLine('Threads', { sent: 21, stopped: 'error', message: 'Older saves could not be read.' })).toBe('Older saves could not be read. (21 saved)');
 	});
 });
 

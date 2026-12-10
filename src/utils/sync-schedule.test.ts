@@ -142,7 +142,8 @@ describe('sequence', () => {
 describe('five jobs with Medium and YouTube (READ-38, READ-36)', () => {
 	const names: Record<string, string> = { substack: 'Substack', instagram: 'Instagram', medium: 'Medium', finish: 'Finish waiting articles', youtube: 'YouTube' };
 	const four = (h: ReturnType<typeof harness>, log: string[], steps: string[], over: Record<string, Partial<SyncJob> & { fail?: boolean }> = {}): SyncJob[] =>
-		JOB_ORDER.map((id) => ({
+		// The five jobs of READ-38 and READ-36; the social networks of READ-581 come after them.
+		JOB_ORDER.slice(0, 5).map((id) => ({
 			...job(id, log, over[id] ?? {}),
 			name: names[id],
 			run: over[id]?.fail
@@ -150,8 +151,8 @@ describe('five jobs with Medium and YouTube (READ-38, READ-36)', () => {
 				: async () => { steps.push(describeScheduleStatus(await loadSchedule(h.store), h.now())); log.push(id); return 'ok'; },
 		}));
 
-	it('runs Medium before finish and YouTube last', () => {
-		expect(JOB_ORDER).toEqual(['substack', 'instagram', 'medium', 'finish', 'youtube']);
+	it('runs Medium before finish, then YouTube, then the social networks', () => {
+		expect(JOB_ORDER).toEqual(['substack', 'instagram', 'medium', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok']);
 	});
 	it('shows "5 of 5: YouTube" and never overlaps the others', async () => {
 		const h = harness();

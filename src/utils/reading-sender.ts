@@ -11,25 +11,36 @@ export interface ReadingCaptureBody {
 	text?: string;
 	// READ-37/39/38/36: where an automatic save came from. The server keeps only
 	// 'substack', 'instagram', 'youtube' and 'medium'.
-	source?: 'substack' | 'instagram' | 'youtube' | 'medium';
+	source?: ReadingSource;
 	// READ-200: the channel, shown on the item page. The server keeps only the
 	// four values it allows a token client to name and stores 'token' otherwise.
 	via?: ReadingVia;
 	// READ-399: the reader's own note. Left out when empty. The server keeps up
 	// to 10,000 characters and appends it under an older note on a re-save.
 	note?: string;
+	// READ-581: folder or collection names of a synced save (an X bookmark folder,
+	// an Instagram or TikTok collection). The server keeps at most 5.
+	tags?: string[];
 }
 
-export type ReadingVia = 'chrome-clipper' | 'substack-saved' | 'instagram-saved' | 'medium-saved';
+// READ-581 adds the five social networks.
+export type ReadingSource = 'substack' | 'instagram' | 'youtube' | 'medium' | 'reddit' | 'x' | 'threads' | 'linkedin' | 'tiktok';
+
+export type ReadingVia =
+	| 'chrome-clipper' | 'substack-saved' | 'instagram-saved' | 'medium-saved'
+	| 'reddit-saved' | 'x-saved' | 'threads-saved' | 'linkedin-saved' | 'tiktok-saved';
+
+export const MAX_READING_TAGS = 5;
 
 export interface BuildReadingCaptureBodyParams {
 	url: string;
 	title: string;
 	siteName: string;
 	text: string;
-	source?: 'substack' | 'instagram' | 'youtube' | 'medium';
+	source?: ReadingSource;
 	via?: ReadingVia;
 	note?: string;
+	tags?: string[];
 }
 
 export const MAX_READING_NOTE_CHARS = 10000;
@@ -84,6 +95,10 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 
 	if (params.source) body.source = params.source;
 	if (params.via) body.via = params.via;
+
+	// Empty names are dropped and the field is left out when nothing remains.
+	const tags = [...new Set((params.tags ?? []).map((t) => String(t ?? '').trim()).filter(Boolean))].slice(0, MAX_READING_TAGS);
+	if (tags.length) body.tags = tags;
 
 	// Only a non-empty string goes out; the box is capped at 10,000 characters
 	// and the server cuts there too. Line breaks are kept as typed.

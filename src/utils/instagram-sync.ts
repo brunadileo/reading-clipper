@@ -43,8 +43,39 @@ export interface IgListPage {
 	nextMaxId: string | null;
 }
 
-/** Pure: one saved-posts response to posts (permalink built from the shortcode). */
-export function parseSavedPosts(json: any): IgListPage {
+// READ-581, saved collections. PROBED LIVE 2026-12-10: every item of the saved
+// feed carries media.saved_collection_ids (strings), so no extra list call is
+// needed to know which collection a post sits in. The names are not in that
+// feed. ASSUMED, not probed (the page cannot call it, the worker can try):
+//   GET https://i.instagram.com/api/v1/collections/list/
+//     -> { items: [{ collection_id, collection_name }] }
+// www.instagram.com answers 404 on that path. When the names cannot be read the
+// posts come in as before, without the tag.
+export const IG_COLLECTIONS_URL = 'https://i.instagram.com/api/v1/collections/list/';
+
+/** Pure: collection id -> name from a collections-list response. Unnamed and auto collections are left out. */
+export function parseCollectionNames(json: any): Record<string, string> {
+	const names: Record<string, string> = {};
+	for (const it of Array.isArray(json?.items) ? json.items : []) {
+		const id = it?.collection_id;
+		const name = typeof it?.collection_name === 'string' ? it.collection_name.trim() : '';
+		if ((typeof id === 'string' || typeof id === 'number') && /^\d+$/.test(String(id)) && name) names[String(id)] = name;
+	}
+	return names;
+}
+
+/** The user's collection names, or {} when Instagram does not give them. Never throws. */
+export async function fetchCollectionNames(deps: SyncDeps, headers: Record<string, string>): Promise<Record<string, string>> {
+	try {
+		const res = await deps.fetchFn(IG_COLLECTIONS_URL, { credentials: 'include', headers });
+		return res.ok ? parseCollectionNames(await res.json()) : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Pure: one saved-posts response to posts (permalink built from the shortcode). `names` turns a post's collections into tags. */
+export function parseSavedPosts(json: any, names: Record<string, string> = {}): IgListPage {
 	const items = Array.isArray(json?.items) ? json.items : [];
 	const posts: SyncPost[] = [];
 	for (const it of items) {
@@ -54,11 +85,14 @@ export function parseSavedPosts(json: any): IgListPage {
 		// READ-451: cut on whole characters; .slice(0, 120) could split an emoji and the server refused the title.
 		const caption = Array.from(String(media?.caption?.text ?? '').trim().split('\n')[0]).slice(0, 120).join('');
 		const user = String(media?.user?.username ?? '');
+		const ids: unknown[] = Array.isArray(media?.saved_collection_ids) ? media.saved_collection_ids : [];
+		const tags = [...new Set(ids.map((id) => names[String(id)]).filter((n): n is string => !!n))];
 		posts.push({
 			id: code,
 			url: `https://www.instagram.com/p/${code}/`,
 			title: caption || (user ? `Instagram post by @${user}` : 'Instagram post'),
 			siteName: 'Instagram',
+			...(tags.length ? { tags } : {}),
 		});
 	}
 	const next = json?.next_max_id;
@@ -142,6 +176,10 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 		const isOlder = kind === 'older';
 		if (isOlder && state.olderExhausted) return await finish(null, 'No older saves left.');
 
+		const igHeaders = { 'X-IG-App-ID': IG_APP_ID, 'X-CSRFToken': account.csrf, 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' };
+		// READ-581: read once per run; {} leaves the posts untagged.
+		const collectionNames = await fetchCollectionNames(deps, igHeaders);
+
 		let cursor: string | null = isOlder ? state.olderCursor : null;
 		// Posts to take this run: 100 for a first or older run; on a sync, 20 until
 		// a known post shows up in the list, then no limit (3 known in a row stops).
@@ -159,14 +197,14 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 			const url = `${IG_LIST_URL}${cursor ? `?max_id=${encodeURIComponent(cursor)}` : ''}`;
 			const res = await deps.fetchFn(url, {
 				credentials: 'include',
-				headers: { 'X-IG-App-ID': IG_APP_ID, 'X-CSRFToken': account.csrf, 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
+				headers: igHeaders,
 			});
 			if (res.status === 429) return await finish('rate-limited', 'Instagram asked us to slow down. Try again later.');
 			if (res.status === 401 || res.status === 403) return await finish('signed-out', 'Log in to Instagram in this browser');
 			if (!res.ok) return await finish('error', `Instagram answered ${res.status}`);
 			let json: any;
 			try { json = await res.json(); } catch { return await finish('signed-out', 'Log in to Instagram in this browser'); }
-			const page = parseSavedPosts(json);
+			const page = parseSavedPosts(json, collectionNames);
 			let stop = false;
 			let used = 0;
 			const pageFound: SyncPost[] = [];

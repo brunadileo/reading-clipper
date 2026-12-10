@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { instagramSavedAssumed as fixture } from './fixtures/instagram-saved.assumed';
-import { creditWarning, parseAccountPage, parseSavedPosts, runInstagramSync, IG_NEW_LIST_POSTS, IG_PAGE_DELAY_MS } from './instagram-sync';
+import { creditWarning, parseAccountPage, parseCollectionNames, parseSavedPosts, runInstagramSync, IG_COLLECTIONS_URL, IG_NEW_LIST_POSTS, IG_PAGE_DELAY_MS } from './instagram-sync';
 import { emptyState } from './sync-core';
 import { makeDeps, memoryStore, type Route } from './sync-test-helpers';
 
@@ -322,5 +322,56 @@ describe('READ-341: a list with no known post', () => {
 		const r2 = await runInstagramSync(more.deps, 'sync');
 		expect(r2.sent).toBe(5);
 		expect(more.store.data['sync:instagram'].olderCursor).toBeNull();
+	});
+});
+
+describe('Instagram saved collections (READ-581)', () => {
+	const savedPage = { items: [
+		{ media: { code: 'A1', saved_collection_ids: ['111', '222'], user: { username: 'u' }, caption: { text: 'one' } } },
+		{ media: { code: 'B2', saved_collection_ids: ['999'], user: { username: 'u' }, caption: { text: 'two' } } },
+		{ media: { code: 'C3', user: { username: 'u' }, caption: { text: 'three' } } },
+	], more_available: false };
+
+	it('reads collection names and leaves out unnamed or odd ones', () => {
+		expect(parseCollectionNames({ items: [
+			{ collection_id: '111', collection_name: ' Recipes ' },
+			{ collection_id: 222, collection_name: 'Travel' },
+			{ collection_id: 'ALL_MEDIA_AUTO_COLLECTION', collection_name: 'All posts' },
+			{ collection_id: '333', collection_name: '' },
+		] })).toEqual({ '111': 'Recipes', '222': 'Travel' });
+		expect(parseCollectionNames(null)).toEqual({});
+	});
+
+	it('turns the collections of a post into tags, and adds none for an unknown collection', () => {
+		const posts = parseSavedPosts(savedPage, { '111': 'Recipes', '222': 'Travel' }).posts;
+		expect(posts[0].tags).toEqual(['Recipes', 'Travel']);
+		expect(posts[1].tags).toBeUndefined();
+		expect(posts[2].tags).toBeUndefined();
+	});
+
+	const collectionRoute = (list: { status?: number; json?: any }): Route => (url) => {
+		if (url.includes('/accounts/edit/')) return { text: ACCOUNT_HTML };
+		if (url.startsWith(IG_COLLECTIONS_URL)) return list;
+		if (url.includes('/feed/saved/posts/')) return { json: savedPage };
+	};
+	const tagsSent = async (list: { status?: number; json?: any }) => {
+		const tags: Record<string, string[] | undefined> = {};
+		const { deps } = makeDeps({ route: collectionRoute(list), store: enabled() });
+		deps.send = async (post) => { tags[post.id] = post.tags; return { ok: true, status: 200 }; };
+		const r = await runInstagramSync(deps, 'sync');
+		return { r, tags };
+	};
+
+	it('sends each post with the names of its collections', async () => {
+		const { r, tags } = await tagsSent({ json: { items: [{ collection_id: '111', collection_name: 'Recipes' }, { collection_id: '999', collection_name: 'Ideas' }] } });
+		expect(r.sent).toBe(3);
+		expect(tags).toEqual({ A1: ['Recipes'], B2: ['Ideas'], C3: undefined });
+	});
+
+	it('still saves every post, untagged, when Instagram does not give the names', async () => {
+		const { r, tags } = await tagsSent({ status: 404 });
+		expect(r.stopped).toBeNull();
+		expect(r.sent).toBe(3);
+		expect(tags).toEqual({ A1: undefined, B2: undefined, C3: undefined });
 	});
 });

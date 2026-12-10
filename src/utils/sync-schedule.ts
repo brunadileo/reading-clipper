@@ -24,7 +24,8 @@ export const STALE_RUN_MS = 15 * 60 * 1000;
 export const JOB_PAUSE_MS = 3000;
 export const SCHEDULE_KEY = 'sync:schedule';
 // The fixed order of the jobs (plan choice 26, READ-38 choice 4). New jobs go after existing ones.
-export const JOB_ORDER = ['substack', 'instagram', 'medium', 'finish', 'youtube'] as const;
+// READ-581: the five social networks run last, each one sending its text with the link.
+export const JOB_ORDER = ['substack', 'instagram', 'medium', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'] as const;
 
 const MINUTES: Record<Exclude<SyncFrequency, 'manual'>, number> = {
 	hourly: 60,

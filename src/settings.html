@@ -94,7 +94,7 @@
 								<span class="lr-row-lead lr-num">2</span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Instagram <span class="lr-pill lr-pill-neutral">Experimental</span></div>
-									<div class="lr-row-sub">Saved posts, at most once an hour. Instagram can restrict accounts that use automated tools, so turn it on at your own risk. Needs your SociaVault key in Lazy Reader Settings.</div>
+									<div class="lr-row-sub">Saved posts, at most once an hour. A collection's name becomes a tag when Instagram gives it. Instagram can restrict accounts that use automated tools, so turn it on at your own risk. Needs your SociaVault key in Lazy Reader Settings.</div>
 									<div class="lr-row-sub" id="sync-instagram-status" role="status">Off</div>
 									<div class="lr-row-actions">
 										<button class="lr-btn lr-btn-secondary" id="sync-instagram-run" type="button" hidden>Sync</button>
@@ -158,6 +158,81 @@
 									</div>
 								</div>
 								<div class="checkbox-container"><input type="checkbox" id="sync-youtube-toggle" role="switch" aria-label="YouTube sync" /></div>
+							</div>
+							<div class="lr-row sync-service" data-service="reddit">
+								<span class="lr-row-lead lr-num">6</span>
+								<div class="lr-row-body">
+									<div class="lr-row-title">Reddit <span class="lr-pill lr-pill-neutral">Experimental</span></div>
+									<div class="lr-row-sub">Your saved posts and comments, with their text. The first run takes your newest 100. Reddit shows at most about 1,000 saved items.</div>
+									<div class="lr-row-sub" id="sync-reddit-status" role="status">Off</div>
+									<div class="lr-row-actions">
+										<button class="lr-btn lr-btn-secondary" id="sync-reddit-run" type="button" hidden>Sync</button>
+										<button class="lr-btn lr-btn-link" id="sync-reddit-older" type="button" hidden>Load 100 older saves</button>
+									</div>
+								</div>
+								<div class="checkbox-container"><input type="checkbox" id="sync-reddit-toggle" role="switch" aria-label="Reddit sync" /></div>
+							</div>
+							<div class="lr-row sync-service" data-service="x">
+								<span class="lr-row-lead lr-num">7</span>
+								<div class="lr-row-body">
+									<div class="lr-row-title">X <span class="lr-pill lr-pill-neutral">Experimental</span></div>
+									<div class="lr-row-sub">Your bookmarks, with the post's text. A bookmark folder's name becomes a tag. Chrome asks to read X's cookies once, for the check value X's own page sends with every request. It stays in this browser. X can restrict accounts that use automated tools, so turn it on at your own risk.</div>
+									<div class="lr-row-sub" id="sync-x-status" role="status">Off</div>
+									<div class="lr-yt-extras" id="sync-x-extras" hidden>
+										<div class="lr-row lr-yt-sub">
+											<div class="lr-row-body"><div class="lr-row-title">Whole threads</div><div class="lr-row-sub">When a bookmark is part of the author's own thread, the rest of the thread is read too. If X refuses, the single post is saved.</div></div>
+											<div class="checkbox-container"><input type="checkbox" id="sync-x-threads" role="switch" aria-label="Read whole threads" /></div>
+										</div>
+										<div class="lr-row lr-yt-sub">
+											<div class="lr-row-body"><div class="lr-row-title">Likes</div><div class="lr-row-sub">Off by default. Likes can be thousands of posts, and each one gets a summary.</div></div>
+											<div class="checkbox-container"><input type="checkbox" id="sync-x-likes" role="switch" aria-label="Bring in likes" /></div>
+										</div>
+									</div>
+									<div class="lr-row-actions">
+										<button class="lr-btn lr-btn-secondary" id="sync-x-run" type="button" hidden>Sync</button>
+										<button class="lr-btn lr-btn-link" id="sync-x-older" type="button" hidden>Load 100 older saves</button>
+									</div>
+								</div>
+								<div class="checkbox-container"><input type="checkbox" id="sync-x-toggle" role="switch" aria-label="X sync" /></div>
+							</div>
+							<div class="lr-row sync-service" data-service="threads">
+								<span class="lr-row-lead lr-num">8</span>
+								<div class="lr-row-body">
+									<div class="lr-row-title">Threads <span class="lr-pill lr-pill-neutral">Experimental</span></div>
+									<div class="lr-row-sub">Your saved posts, with their text. Your newest saves come from the Saved page itself. Older ones use a request that Threads changes often, so Load older can stop working.</div>
+									<div class="lr-row-sub" id="sync-threads-status" role="status">Off</div>
+									<div class="lr-row-actions">
+										<button class="lr-btn lr-btn-secondary" id="sync-threads-run" type="button" hidden>Sync</button>
+										<button class="lr-btn lr-btn-link" id="sync-threads-older" type="button" hidden>Load 100 older saves</button>
+									</div>
+								</div>
+								<div class="checkbox-container"><input type="checkbox" id="sync-threads-toggle" role="switch" aria-label="Threads sync" /></div>
+							</div>
+							<div class="lr-row sync-service" data-service="linkedin">
+								<span class="lr-row-lead lr-num">9</span>
+								<div class="lr-row-body">
+									<div class="lr-row-title">LinkedIn <span class="lr-pill lr-pill-neutral">Experimental</span></div>
+									<div class="lr-row-sub">Your saved posts, with their text. Only when you press a button, never on the timer. Chrome asks to read LinkedIn's cookies once, for the check value LinkedIn's own page sends. It stays in this browser. LinkedIn's terms limit automated tools, so turn it on at your own risk.</div>
+									<div class="lr-row-sub" id="sync-linkedin-status" role="status">Off</div>
+									<div class="lr-row-actions">
+										<button class="lr-btn lr-btn-secondary" id="sync-linkedin-run" type="button" hidden>Sync</button>
+										<button class="lr-btn lr-btn-link" id="sync-linkedin-older" type="button" hidden>Load 100 older saves</button>
+									</div>
+								</div>
+								<div class="checkbox-container"><input type="checkbox" id="sync-linkedin-toggle" role="switch" aria-label="LinkedIn sync" /></div>
+							</div>
+							<div class="lr-row sync-service" data-service="tiktok">
+								<span class="lr-row-lead lr-num">10</span>
+								<div class="lr-row-body">
+									<div class="lr-row-title">TikTok <span class="lr-pill lr-pill-neutral">Experimental</span></div>
+									<div class="lr-row-sub">Your Favorites and your collections, as links. A collection's name becomes a tag. Lazy Reader reads each video's caption and speech. TikTok may refuse the clipper's requests; the row says so when it does.</div>
+									<div class="lr-row-sub" id="sync-tiktok-status" role="status">Off</div>
+									<div class="lr-row-actions">
+										<button class="lr-btn lr-btn-secondary" id="sync-tiktok-run" type="button" hidden>Sync</button>
+										<button class="lr-btn lr-btn-link" id="sync-tiktok-older" type="button" hidden>Load 100 older saves</button>
+									</div>
+								</div>
+								<div class="checkbox-container"><input type="checkbox" id="sync-tiktok-toggle" role="switch" aria-label="TikTok sync" /></div>
 							</div>
 						</div>
 						<p class="lr-help">These sites have no official way to do this, so a sync can stop working without notice.</p>

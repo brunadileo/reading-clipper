@@ -197,3 +197,18 @@ describe('captureWithToken (no silent reconnect)', () => {
 		expect(r.ok).toBe(true);
 	});
 });
+
+describe('buildReadingCaptureBody tags and social sources (READ-581)', () => {
+	const base = { url: 'https://x.com/a/status/1', title: 't', siteName: 'X', text: 'hello' };
+	it('sends folder or collection names as tags, trimmed, without repeats, at most 5', () => {
+		const body = buildReadingCaptureBody({ ...base, source: 'x', via: 'x-saved', tags: [' AI ', 'AI', '', 'b', 'c', 'd', 'e', 'f'] });
+		expect(body.tags).toEqual(['AI', 'b', 'c', 'd', 'e']);
+		expect(body.source).toBe('x');
+		expect(body.via).toBe('x-saved');
+	});
+	it('leaves tags out when there are none', () => {
+		expect('tags' in buildReadingCaptureBody({ ...base, tags: [] })).toBe(false);
+		expect('tags' in buildReadingCaptureBody({ ...base, tags: ['  '] })).toBe(false);
+		expect('tags' in buildReadingCaptureBody(base)).toBe(false);
+	});
+});

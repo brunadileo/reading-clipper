@@ -2,7 +2,16 @@
 // Pure TypeScript with injected storage, fetch and timers, so the rules are
 // unit-testable. No browser API is imported here.
 
-export type SyncService = 'substack' | 'instagram' | 'youtube' | 'medium';
+export type SyncService = 'substack' | 'instagram' | 'youtube' | 'medium' | 'reddit' | 'x' | 'threads' | 'linkedin' | 'tiktok';
+
+/** READ-581: where one list of a network (X likes, a TikTok collection) stands. */
+export interface ListCursor {
+	// Where "Load older" continues in this list.
+	older: string | null;
+	exhausted: boolean;
+	// The list has had its first read.
+	started: boolean;
+}
 
 export interface SyncStore {
 	get(key: string): Promise<any>;
@@ -31,6 +40,10 @@ export interface SyncState {
 	// Medium only (READ-36): per own list, how many items Load older has seen and
 	// whether the whole list is in. Medium has no single cursor.
 	lists?: Record<string, { seen: number; exhausted: boolean; stalls?: number }>;
+	// READ-581: one cursor per list for the networks run by sync-list.ts.
+	cursors?: Record<string, ListCursor>;
+	// READ-581: per-network switches (X: likes, threads).
+	options?: Record<string, boolean>;
 	// 'signed-out' is a state, not an error: the settings page words it softly.
 	lastError: string | null;
 	signedOut: boolean;
@@ -64,6 +77,10 @@ export interface SyncPost {
 	url: string;
 	title: string;
 	siteName: string;
+	// READ-581: text the list itself carries (a tweet, a Reddit post), sent with the link.
+	text?: string;
+	// READ-581: folder or collection names, sent as tags.
+	tags?: string[];
 }
 
 export const MAX_ATTEMPTS = 3;
@@ -136,6 +153,17 @@ export interface SyncDeps {
 	// READ-345: true when the signed-in Lazy Reader user is an admin (profiles.role).
 	// Absent means not admin. Only an admin's own press skips Instagram's hour gate.
 	isAdmin?: () => Promise<boolean>;
+	// READ-581: one cookie of a site, read in the worker through the optional `cookies`
+	// permission (X ct0 and twid, LinkedIn JSESSIONID: the sites' own csrf values). The
+	// value goes back only to that site, in a header; never stored, logged or sent to
+	// Lazy Reader. Absent or null means the cookie could not be read.
+	cookie?: (url: string, name: string) => Promise<string | null>;
+	// READ-581: one request sent from inside a page of the site itself (page-fetch.ts). Threads'
+	// paging call is not answered when it comes from the worker. Absent: the sync uses fetchFn.
+	pageFetch?: (pageUrl: string, url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ status: number; text: string }>;
+	// READ-581: the text of one element (by id) of a loaded page of the site, null when absent
+	// (page-fetch.ts). TikTok's signed-in account is only in a page it rendered. Absent: fetchFn.
+	pageRead?: (pageUrl: string, elementId: string) => Promise<string | null>;
 }
 
 export const countWords = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);

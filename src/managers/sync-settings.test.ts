@@ -22,6 +22,11 @@ describe('switch-on cost question', () => {
 		expect(switchOnQuestion('youtube', false)).toBeNull();
 		expect(switchOnQuestion('substack', true)).toBeNull();
 	});
+	it('READ-581: is asked for each of the five social networks', () => {
+		for (const [service, name] of [['reddit', 'Reddit'], ['x', 'X'], ['threads', 'Threads'], ['linkedin', 'LinkedIn'], ['tiktok', 'TikTok']] as const) {
+			expect(switchOnQuestion(service, false)).toContain(`Turn ${name} on?`);
+		}
+	});
 });
 
 describe('switch-on order (READ-250 choice 3)', () => {
