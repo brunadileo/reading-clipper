@@ -20,6 +20,19 @@ function removeDSStore(dir) {
 	});
 }
 
+// READ-385: drops the Settings rows of the experimental syncs from the store copy of
+// settings.html. A row is a <div class="lr-row sync-service" data-service="..."> that
+// closes with </div> at the same (seven tab) indent; the note under the rows goes too.
+// Fails the build when nothing matched, so a reformatted page cannot slip through.
+const EXPERIMENTAL_ROW = /\t{7}<div class="lr-row sync-service" data-service="(?:instagram|medium|youtube|reddit|x|threads|linkedin|tiktok)">[\s\S]*?\n\t{7}<\/div>\n/g;
+const EXPERIMENTAL_NOTE = /\t{6}<p class="lr-help">These sites have no official way to do this, so a sync can stop working without notice\.<\/p>\n/;
+function stripExperimentalSyncRows(html) {
+	const out = html.replace(EXPERIMENTAL_ROW, '').replace(EXPERIMENTAL_NOTE, '');
+	const left = out.match(/data-service="(instagram|medium|youtube|reddit|x|threads|linkedin|tiktok)"/g);
+	if (left || out === html) throw new Error('settings.html: experimental sync rows were not stripped for the store build');
+	return out;
+}
+
 module.exports = (env, argv) => {
 	const isFirefox = env.BROWSER === 'firefox';
 	const isSafari = env.BROWSER === 'safari';
@@ -151,6 +164,19 @@ module.exports = (env, argv) => {
 			]
 		},
 		plugins: [
+			// READ-385: the store build carries no experimental sync code. Every such module
+			// resolves to one stub (src/utils/experimental-syncs.store.ts).
+			...(isStore ? [
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/](instagram-sync|youtube-sync|medium-sync|medium-runner|reddit-sync|x-sync|threads-sync|linkedin-sync|tiktok-sync|sapisid-hash|admin-role|in-page-deps)$/,
+					path.resolve(__dirname, 'src/utils/experimental-syncs.store.ts')
+				),
+				// The site list and the cookies request of the hidden syncs (Settings): Substack only.
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/]sync-origins$/,
+					path.resolve(__dirname, 'src/utils/sync-origins.store.ts')
+				)
+			] : []),
 			new CopyPlugin({
 				patterns: [
 					{ 
@@ -166,7 +192,12 @@ module.exports = (env, argv) => {
 					...(isSafari ? [] : [
 						{ from: "src/offscreen.html", to: "offscreen.html" },
 						{ from: "src/side-panel.html", to: "side-panel.html" },
-						{ from: "src/settings.html", to: "settings.html" },
+						{
+							from: "src/settings.html",
+							to: "settings.html",
+							// READ-385: the store copy has no rows for the experimental syncs (and no note about them).
+							...(isStore ? { transform: (content) => stripExperimentalSyncRows(content.toString()) } : {}),
+						},
 						{ from: "src/highlights.html", to: "highlights.html" },
 						{ from: "src/reader.html", to: "reader.html" }
 					]),

@@ -15,7 +15,7 @@ import { readYouTubeTranscript } from './youtube-transcript';
 import { buildAuthorization } from './sapisid-hash';
 import { runMediumSync, type MediumRunResult } from './medium-sync';
 import { closeLeftoverMediumWindow, makeMediumDeps, releaseMediumOffscreen } from './medium-runner';
-import { closePageFetchTab, pageFetch, pageRead } from './page-fetch';
+import { closeInPageTab, cookiesApi, inPageDeps } from './in-page-deps';
 import { runRedditSync } from './reddit-sync';
 import { runXSync } from './x-sync';
 import { runThreadsSync } from './threads-sync';
@@ -23,6 +23,7 @@ import { runLinkedinSync } from './linkedin-sync';
 import { runTiktokSync } from './tiktok-sync';
 import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported, ownPageSender, runFinish, trustedSender } from './waiting-runner';
+import { IS_STORE_BUILD } from './store-build';
 import { isEnabled, loadFinishState } from './waiting-finisher';
 import {
 	JOB_ORDER, intervalMinutes, isFrequency, loadSchedule, manualOnly, nextDueAt, runSequence, saveSchedule,
@@ -65,39 +66,24 @@ function makeDeps(service: SyncService): SyncDeps {
 			});
 			return postCapture(body, settings.captureUrl, settings.token);
 		},
-		cookie: readCookie,
-		pageFetch,
-		pageRead,
+		// The cookie reader and the in-page fetch (the store build has neither: in-page-deps.ts is swapped for a stub).
+		...inPageDeps(),
 	};
-}
-
-/**
- * READ-581: one cookie of a site, for the csrf header X and LinkedIn ask for.
- * Needs the optional `cookies` permission; without it chrome.cookies is absent
- * and the sync reports "sign in". The value is handed to the sync only, which
- * sends it back to the same site.
- */
-async function readCookie(url: string, name: string): Promise<string | null> {
-	const api = typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined;
-	if (!api?.get) return null;
-	try {
-		const found = await api.get({ url, name });
-		return typeof found?.value === 'string' && found.value ? found.value : null;
-	} catch {
-		return null;
-	}
 }
 
 // READ-581: the networks run by sync-list.ts. LinkedIn is strict about automated
 // reading, so it runs only from a button, like Medium.
 type ListService = 'reddit' | 'x' | 'threads' | 'linkedin' | 'tiktok';
-const LIST_SERVICES: Record<ListService, { name: string; buttonOnly?: boolean; run: (deps: SyncDeps, kind: ListRunKind) => Promise<ListRunResult & { threadsMissed?: number }> }> = {
+type ListServiceDef = { name: string; buttonOnly?: boolean; run: (deps: SyncDeps, kind: ListRunKind) => Promise<ListRunResult & { threadsMissed?: number }> };
+const ALL_LIST_SERVICES: Record<ListService, ListServiceDef> = {
 	reddit: { name: 'Reddit', run: runRedditSync },
 	x: { name: 'X', run: runXSync },
 	threads: { name: 'Threads', run: runThreadsSync },
 	linkedin: { name: 'LinkedIn', buttonOnly: true, run: runLinkedinSync },
 	tiktok: { name: 'TikTok', run: runTiktokSync },
 };
+// READ-385: the store build has none of these networks (the webpack build also swaps their modules out).
+const LIST_SERVICES: Record<ListService, ListServiceDef> = IS_STORE_BUILD ? ({} as Record<ListService, ListServiceDef>) : ALL_LIST_SERVICES;
 const isListService = (id: string): id is ListService => Object.prototype.hasOwnProperty.call(LIST_SERVICES, id);
 
 /** Pure: the result line of a list sync. A stop keeps what was saved before it. */
@@ -114,7 +100,7 @@ async function runList(service: ListService, kind: ListRunKind): Promise<string>
 		return listLine(def.name, await def.run(makeDeps(service), kind));
 	} finally {
 		// A background tab opened for a request sent from the site's own page (Threads).
-		await closePageFetchTab().catch(() => {});
+		await closeInPageTab().catch(() => {});
 	}
 }
 
@@ -130,11 +116,12 @@ function makeYoutubeDeps(): YoutubeDeps {
 	return {
 		...base,
 		readTranscript: (videoId) => readYouTubeTranscript(base.fetchFn, videoId),
-		authHeader: () => buildAuthorization(typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined, Date.now()),
+		authHeader: () => buildAuthorization(cookiesApi(), Date.now()),
 	};
 }
 
-const SYNC_SERVICES: SyncService[] = ['substack', 'instagram', 'youtube', 'medium', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'];
+// READ-385: the store build runs Substack and the finisher only.
+const SYNC_SERVICES: SyncService[] = IS_STORE_BUILD ? ['substack'] : ['substack', 'instagram', 'youtube', 'medium', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'];
 
 const alarms = () => (typeof chrome !== 'undefined' ? (chrome as any).alarms : undefined);
 
@@ -240,6 +227,7 @@ function buildJobs(manual: boolean): SyncJob[] {
 			run: () => runList(id, 'sync'),
 		})),
 	];
+	if (IS_STORE_BUILD) return jobs.filter((j) => j.id === 'substack' || j.id === 'finish');
 	return jobs.sort((a, b) => JOB_ORDER.indexOf(a.id as (typeof JOB_ORDER)[number]) - JOB_ORDER.indexOf(b.id as (typeof JOB_ORDER)[number]));
 }
 
@@ -414,13 +402,13 @@ export function initSyncRunner(): void {
 			})());
 		}
 		// YouTube settings: check a pasted playlist (title or the reason it fails).
-		if (req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {
+		if (!IS_STORE_BUILD && req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {
 			if (!fromSettings) return undefined;
 			const input = req.input;
 			return reply(checkPlaylist(makeDeps('youtube'), input));
 		}
 		// YouTube settings: Watch later, the checked playlist, Include Shorts. Not while a run holds the state.
-		if (req.action === 'youtubeSetConfig' && req.change && typeof req.change === 'object') {
+		if (!IS_STORE_BUILD && req.action === 'youtubeSetConfig' && req.change && typeof req.change === 'object') {
 			if (!fromSettings) return undefined;
 			const change = req.change as YoutubeConfigChange & { playlistInput?: string };
 			return reply((async () => {
