@@ -3,7 +3,7 @@
 // how to find its lists and how to read one page; the rules here (first run,
 // stop at known posts, Load older, send per page) are the same for all of them.
 // Pure TypeScript with injected storage, fetch and timers.
-import { loadState, saveState, sendWithRetry, type ListCursor, type SyncDeps, type SyncPost, type SyncService } from './sync-core';
+import { loadState, saveState, sendWithRetry, type ListCursor, type ListResume, type SyncDeps, type SyncPost, type SyncService } from './sync-core';
 
 export const LIST_FIRST_RUN_POSTS = 100;
 export const LIST_PAGE_DELAY_MS = 2500;
@@ -80,13 +80,38 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	let firstSend = true;
 	let ranKeys: string[] | null = null;
 
+	interface Pass { cursor: string | null; firstRun: boolean; isOlder: boolean }
+	const asResume = (p: Pass): ListResume | null => (p.cursor !== null && !p.isOlder ? { cursor: p.cursor, mode: p.firstRun ? 'first' : 'sync' } : null);
+
 	const readList = async (list: SyncList): Promise<void> => {
 		const cursors = (state.cursors ??= {});
 		const cur = (cursors[list.key] ??= newCursor());
 		const firstRun = !cur.started;
 		const isOlder = kind === 'older' && !firstRun;
 		if (isOlder && cur.exhausted) return;
-		let cursor: string | null = isOlder ? cur.older : null;
+		const passes: Pass[] = [{ cursor: isOlder ? cur.older : null, firstRun, isOlder }];
+		// A later sync also goes on from every read an earlier run left unfinished: the
+		// "3 known in a row" stop of the pass above would never reach the posts past that break.
+		if (!firstRun && !isOlder) for (const r of cur.resumes ?? []) passes.push({ cursor: r.cursor, firstRun: r.mode === 'first', isOlder: false });
+		for (let i = 0; i < passes.length; i++) {
+			const owed = passes.slice(i + 1).map(asResume).filter((r): r is ListResume => r !== null);
+			await readPass(list, cur, passes[i], owed);
+		}
+		if (!isOlder) delete cur.resumes;
+	};
+
+	const readPass = async (list: SyncList, cur: ListCursor, pass: Pass, owed: ListResume[]): Promise<void> => {
+		const { firstRun, isOlder } = pass;
+		let cursor: string | null = pass.cursor;
+		// What is left to read if this pass dies now: its own next page (once it has one) and the passes after it.
+		const setResumes = (own: ListResume | null): boolean => {
+			const next = [...(own ? [own] : []), ...owed];
+			const changed = JSON.stringify(next) !== JSON.stringify(cur.resumes ?? []);
+			if (next.length) cur.resumes = next;
+			else delete cur.resumes;
+			return changed;
+		};
+		if (!isOlder) setResumes(asResume(pass));
 		let taken = 0;
 		let looked = 0;
 		let knownRun = 0;
@@ -126,7 +151,10 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 				// new post it finds: stopping early would leave a gap no run reads again.
 				if ((firstRun && looked >= limit) || (isOlder && taken >= limit)) { capped = true; break; }
 			}
-			if (taken) await saveState(deps.store, service, state);
+			// A pass that goes on to another page owes it if the next fetch fails; one that ends owes nothing.
+			const more = !stop && !capped && page.next !== null;
+			const owes = !isOlder && setResumes(more ? { cursor: page.next as string, mode: firstRun ? 'first' : 'sync' } : null);
+			if (taken || owes) await saveState(deps.store, service, state);
 			// Stopped inside a page at the limit: Load older reads this page again
 			// and the known ids skip what was sent.
 			const midPage = capped && used < page.posts.length;

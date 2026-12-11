@@ -11,6 +11,16 @@ export interface ListCursor {
 	exhausted: boolean;
 	// The list has had its first read.
 	started: boolean;
+	// Reads that stopped before their end (the network failed after a page was in) and the
+	// next page each still owes, newest first. A later sync reads them after its own pass.
+	resumes?: ListResume[];
+}
+
+/** Where an unfinished read of a list goes on: the next unread page and the rules it ran under. */
+export interface ListResume {
+	cursor: string;
+	// 'first': a first read (sends up to the limit, no stop at known posts). 'sync': a later sync (stops at 3 known in a row).
+	mode: 'first' | 'sync';
 }
 
 export interface SyncStore {

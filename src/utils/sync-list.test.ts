@@ -83,6 +83,66 @@ describe('runListSync', () => {
 		expect(list.cursors).toEqual([null]);
 	});
 
+	// A page fetch that fails once, on its nth call (1 = the first page).
+	const failingOn = (list: SyncList, nth: number): SyncList => {
+		let calls = 0;
+		return { key: list.key, async fetchPage(cursor) { if (++calls === nth) throw new Error('network'); return list.fetchPage(cursor); } };
+	};
+
+	it('a first run that fails after page 1 is picked up from page 2 by the next sync', async () => {
+		const all = ids(25);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', all), 2)]), 'sync');
+		expect(r1.sent).toBe(10);
+		expect(r1.stopped).toBe('error');
+		expect(first.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '10', mode: 'first' }]);
+
+		const list = listOf('saved', all);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([list]), 'sync');
+		// Page 1 is all known (3 in a row stop), then the owed page 2 is read.
+		expect(list.cursors).toEqual([null, '10']);
+		expect(second.sent.map((s) => s.id)).toEqual(all.slice(10));
+		expect(r2).toEqual({ sent: 15, stopped: null, message: null });
+		const cursor = second.store.data[KEY].cursors.saved;
+		expect(cursor.resumes).toBeUndefined();
+		expect(cursor).toEqual({ older: null, exhausted: true, started: true });
+		expect(second.store.data[KEY].olderExhausted).toBe(true);
+	});
+
+	it('a later sync that fails after sending a page goes on past the break next time, and keeps the new posts it sent', async () => {
+		const known = ids(30, 'k');
+		const fresh = ids(12, 'n');
+		const store = enabled({ knownIds: known, lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		const first = makeDeps({ route: () => undefined, store });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', [...fresh, ...known], 5), 3)]), 'sync');
+		expect(r1.sent).toBe(5 + 5);
+		expect(r1.stopped).toBe('error');
+		expect(first.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '10', mode: 'sync' }]);
+
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('saved', [...fresh, ...known], 5)]), 'sync');
+		expect(second.sent.map((s) => s.id)).toEqual(['n10', 'n11']);
+		expect(r2.stopped).toBeNull();
+		expect(second.store.data[KEY].cursors.saved.resumes).toBeUndefined();
+	});
+
+	it('a read that fails again keeps its place and a clean run afterwards leaves nothing owed', async () => {
+		const all = ids(35);
+		const a = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(a.deps, source([failingOn(listOf('saved', all), 2)]), 'sync');
+		// Second run: page 1 (known), then page 2 is sent, then page 3 fails.
+		const b = makeDeps({ route: () => undefined, store: a.store });
+		await runListSync(b.deps, source([failingOn(listOf('saved', all), 3)]), 'sync');
+		expect(b.sent.map((s) => s.id)).toEqual(all.slice(10, 20));
+		expect(a.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '20', mode: 'first' }]);
+		const c = makeDeps({ route: () => undefined, store: a.store });
+		const r3 = await runListSync(c.deps, source([listOf('saved', all)]), 'sync');
+		expect(c.sent.map((s) => s.id)).toEqual(all.slice(20));
+		expect(r3.stopped).toBeNull();
+		expect(a.store.data[KEY].cursors.saved.resumes).toBeUndefined();
+	});
+
 	it('a post in a tagged list is sent once with its tag; the list of everything does not stop on it', async () => {
 		const folder = listOf('folder:1', ['a', 'b', 'c'], 10, { tags: ['AI'] });
 		const everything = listOf('all', ['a', 'b', 'c', 'd']);
