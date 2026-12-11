@@ -146,6 +146,14 @@ module.exports = (env, argv) => {
 			]
 		},
 		plugins: [
+			// READ-385: the store build carries no experimental sync code. Every such module
+			// resolves to one stub (src/utils/experimental-syncs.store.ts).
+			...(isStore ? [
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/](instagram-sync|youtube-sync|medium-sync|medium-runner|reddit-sync|x-sync|threads-sync|linkedin-sync|tiktok-sync|sapisid-hash|admin-role)$/,
+					path.resolve(__dirname, 'src/utils/experimental-syncs.store.ts')
+				)
+			] : []),
 			new CopyPlugin({
 				patterns: [
 					{ 

@@ -23,6 +23,7 @@ import { runLinkedinSync } from './linkedin-sync';
 import { runTiktokSync } from './tiktok-sync';
 import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported, ownPageSender, runFinish, trustedSender } from './waiting-runner';
+import { IS_STORE_BUILD } from './store-build';
 import { isEnabled, loadFinishState } from './waiting-finisher';
 import {
 	JOB_ORDER, intervalMinutes, isFrequency, loadSchedule, manualOnly, nextDueAt, runSequence, saveSchedule,
@@ -91,13 +92,16 @@ async function readCookie(url: string, name: string): Promise<string | null> {
 // READ-581: the networks run by sync-list.ts. LinkedIn is strict about automated
 // reading, so it runs only from a button, like Medium.
 type ListService = 'reddit' | 'x' | 'threads' | 'linkedin' | 'tiktok';
-const LIST_SERVICES: Record<ListService, { name: string; buttonOnly?: boolean; run: (deps: SyncDeps, kind: ListRunKind) => Promise<ListRunResult & { threadsMissed?: number }> }> = {
+type ListServiceDef = { name: string; buttonOnly?: boolean; run: (deps: SyncDeps, kind: ListRunKind) => Promise<ListRunResult & { threadsMissed?: number }> };
+const ALL_LIST_SERVICES: Record<ListService, ListServiceDef> = {
 	reddit: { name: 'Reddit', run: runRedditSync },
 	x: { name: 'X', run: runXSync },
 	threads: { name: 'Threads', run: runThreadsSync },
 	linkedin: { name: 'LinkedIn', buttonOnly: true, run: runLinkedinSync },
 	tiktok: { name: 'TikTok', run: runTiktokSync },
 };
+// READ-385: the store build has none of these networks (the webpack build also swaps their modules out).
+const LIST_SERVICES: Record<ListService, ListServiceDef> = IS_STORE_BUILD ? ({} as Record<ListService, ListServiceDef>) : ALL_LIST_SERVICES;
 const isListService = (id: string): id is ListService => Object.prototype.hasOwnProperty.call(LIST_SERVICES, id);
 
 /** Pure: the result line of a list sync. A stop keeps what was saved before it. */
@@ -134,7 +138,8 @@ function makeYoutubeDeps(): YoutubeDeps {
 	};
 }
 
-const SYNC_SERVICES: SyncService[] = ['substack', 'instagram', 'youtube', 'medium', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'];
+// READ-385: the store build runs Substack and the finisher only.
+const SYNC_SERVICES: SyncService[] = IS_STORE_BUILD ? ['substack'] : ['substack', 'instagram', 'youtube', 'medium', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'];
 
 const alarms = () => (typeof chrome !== 'undefined' ? (chrome as any).alarms : undefined);
 
@@ -240,6 +245,7 @@ function buildJobs(manual: boolean): SyncJob[] {
 			run: () => runList(id, 'sync'),
 		})),
 	];
+	if (IS_STORE_BUILD) return jobs.filter((j) => j.id === 'substack' || j.id === 'finish');
 	return jobs.sort((a, b) => JOB_ORDER.indexOf(a.id as (typeof JOB_ORDER)[number]) - JOB_ORDER.indexOf(b.id as (typeof JOB_ORDER)[number]));
 }
 
