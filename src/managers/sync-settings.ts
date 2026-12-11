@@ -11,32 +11,16 @@ import { costWarning, extractPlaylistId, FIRST_RUN_VIDEOS, hasSource, watchLater
 import { MEDIUM_RUN_POSTS } from '../utils/medium-sync';
 import { offscreenSupported } from '../utils/offscreen-doc';
 import { IS_STORE_BUILD } from '../utils/store-build';
+import { ORIGINS, PERMISSIONS } from '../utils/sync-origins';
 import { describeScheduleStatus, isFrequency, isRunning, loadSchedule } from '../utils/sync-schedule';
 
-const ORIGINS: Record<SyncService, string[]> = {
-	substack: ['https://substack.com/*', 'https://*.substack.com/*'],
-	instagram: ['https://www.instagram.com/*', 'https://i.instagram.com/*'],
-	youtube: ['https://www.youtube.com/*'],
-	medium: ['https://medium.com/*', 'https://*.medium.com/*'],
-	// READ-581. X also needs its script host, where the page's own call ids are read.
-	reddit: ['https://www.reddit.com/*'],
-	x: ['https://x.com/*', 'https://abs.twimg.com/*'],
-	// The static host serves the page's scripts, where the paging query's id is read (no cookies go there).
-	threads: ['https://www.threads.com/*', 'https://static.cdninstagram.com/*'],
-	linkedin: ['https://www.linkedin.com/*'],
-	tiktok: ['https://www.tiktok.com/*'],
-};
 // READ-581: the networks run by sync-list.ts, in row order.
 const LIST_SERVICES: SyncService[] = ['reddit', 'x', 'threads', 'linkedin', 'tiktok'];
 // Only from a button, never on the timer.
 const BUTTON_ONLY: SyncService[] = ['medium', 'linkedin'];
 export const LIST_FIRST_RUN_QUESTION = 'The first sync takes up to 100 saves from each list, and each one gets a summary from your OpenRouter key.';
-// YouTube also needs the optional `cookies` permission (for the SAPISIDHASH header
-// of the paging call). It is asked in the same prompt as the site access.
 // Shown before the first run and before Load older (READ-36 choice 12).
 const MEDIUM_COST_WARNING = `Up to ${MEDIUM_RUN_POSTS} articles will each get a summary from your OpenRouter key.`;
-// READ-581: X and LinkedIn need it too, for the csrf value their own pages send (ct0, JSESSIONID).
-const PERMISSIONS: Partial<Record<SyncService, string[]>> = { youtube: ['cookies'], x: ['cookies'], linkedin: ['cookies'] };
 const NAMES: Record<SyncService, string> = {
 	substack: 'Substack', instagram: 'Instagram', youtube: 'YouTube', medium: 'Medium',
 	reddit: 'Reddit', x: 'X', threads: 'Threads', linkedin: 'LinkedIn', tiktok: 'TikTok',

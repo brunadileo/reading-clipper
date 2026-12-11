@@ -23,6 +23,9 @@ const MARKERS = {
 	medium: 'Catalog:',
 	'in-page fetch helper': 'pageFetch',
 	'Settings rows (.html)': 'data-service="instagram"',
+	'site list (settings.js)': 'static.cdninstagram.com',
+	'site list (tiktok)': 'www.tiktok.com',
+	'cookies access': 'chrome.cookies',
 };
 
 const [target, flag] = process.argv.slice(2);

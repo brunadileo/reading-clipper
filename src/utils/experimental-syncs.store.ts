@@ -31,6 +31,7 @@ export const releaseMediumOffscreen = async (): Promise<void> => {};
 // in-page-deps.ts: no cookie reader and no in-page fetch in the store build.
 export const inPageDeps = (): Record<string, never> => ({});
 export const closeInPageTab = async (): Promise<void> => {};
+export const cookiesApi = (): undefined => undefined;
 
 // Settings helpers: the rows are gone from the store page and never set up, so these
 // only keep the import list satisfied.

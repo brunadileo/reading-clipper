@@ -170,6 +170,11 @@ module.exports = (env, argv) => {
 				new webpack.NormalModuleReplacementPlugin(
 					/[\\/](instagram-sync|youtube-sync|medium-sync|medium-runner|reddit-sync|x-sync|threads-sync|linkedin-sync|tiktok-sync|sapisid-hash|admin-role|in-page-deps)$/,
 					path.resolve(__dirname, 'src/utils/experimental-syncs.store.ts')
+				),
+				// The site list and the cookies request of the hidden syncs (Settings): Substack only.
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/]sync-origins$/,
+					path.resolve(__dirname, 'src/utils/sync-origins.store.ts')
 				)
 			] : []),
 			new CopyPlugin({

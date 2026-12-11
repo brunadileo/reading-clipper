@@ -15,7 +15,7 @@ import { readYouTubeTranscript } from './youtube-transcript';
 import { buildAuthorization } from './sapisid-hash';
 import { runMediumSync, type MediumRunResult } from './medium-sync';
 import { closeLeftoverMediumWindow, makeMediumDeps, releaseMediumOffscreen } from './medium-runner';
-import { closeInPageTab, inPageDeps } from './in-page-deps';
+import { closeInPageTab, cookiesApi, inPageDeps } from './in-page-deps';
 import { runRedditSync } from './reddit-sync';
 import { runXSync } from './x-sync';
 import { runThreadsSync } from './threads-sync';
@@ -116,7 +116,7 @@ function makeYoutubeDeps(): YoutubeDeps {
 	return {
 		...base,
 		readTranscript: (videoId) => readYouTubeTranscript(base.fetchFn, videoId),
-		authHeader: () => buildAuthorization(typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined, Date.now()),
+		authHeader: () => buildAuthorization(cookiesApi(), Date.now()),
 	};
 }
 

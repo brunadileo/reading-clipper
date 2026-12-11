@@ -11,8 +11,11 @@ import { closePageFetchTab, pageFetch, pageRead } from './page-fetch';
  * and the sync reports "sign in". The value is handed to the sync only, which
  * sends it back to the same site.
  */
+/** chrome.cookies, or undefined without the optional `cookies` permission. */
+export const cookiesApi = (): any => (typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined);
+
 async function readCookie(url: string, name: string): Promise<string | null> {
-	const api = typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined;
+	const api = cookiesApi();
 	if (!api?.get) return null;
 	try {
 		const found = await api.get({ url, name });
