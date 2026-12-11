@@ -891,7 +891,7 @@
 		"message": "Sign in with Lazy Reader"
 	},
 	"readingSignInApp": {
-		"message": "Sign in to the Lazy Reader app, then save again."
+		"message": "Open the Lazy Reader app, sign in if it asks, then save again."
 	},
 	"readingToken": {
 		"message": "Token"
