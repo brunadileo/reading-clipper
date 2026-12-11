@@ -83,6 +83,328 @@ describe('runListSync', () => {
 		expect(list.cursors).toEqual([null]);
 	});
 
+	// A page fetch that fails once, on its nth call (1 = the first page).
+	const failingOn = (list: SyncList, nth: number): SyncList => {
+		let calls = 0;
+		return { key: list.key, async fetchPage(cursor) { if (++calls === nth) throw new Error('network'); return list.fetchPage(cursor); } };
+	};
+
+	it('a first run that fails after page 1 is picked up from page 2 by the next sync', async () => {
+		const all = ids(25);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', all), 2)]), 'sync');
+		expect(r1.sent).toBe(10);
+		expect(r1.stopped).toBe('error');
+		expect(first.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '10', mode: 'first', fails: 1 }]);
+
+		const list = listOf('saved', all);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([list]), 'sync');
+		// Page 1 is all carried over from the failed run (skipped, not counted as known), so the pass reads on
+		// through pages 2 and 3; the owed page 2 was reached by it, so it is not fetched a second time.
+		expect(list.cursors).toEqual([null, '10', '20']);
+		expect(second.sent.map((s) => s.id)).toEqual(all.slice(10));
+		expect(r2).toEqual({ sent: 15, stopped: null, message: null });
+		const cursor = second.store.data[KEY].cursors.saved;
+		expect(cursor.resumes).toBeUndefined();
+		expect(cursor).toEqual({ older: null, exhausted: true, started: true });
+		expect(second.store.data[KEY].olderExhausted).toBe(true);
+	});
+
+	it('a later sync that fails after sending a page goes on past the break next time, and keeps the new posts it sent', async () => {
+		const known = ids(30, 'k');
+		const fresh = ids(12, 'n');
+		const store = enabled({ knownIds: known, lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		const first = makeDeps({ route: () => undefined, store });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', [...fresh, ...known], 5), 3)]), 'sync');
+		expect(r1.sent).toBe(5 + 5);
+		expect(r1.stopped).toBe('error');
+		expect(first.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '10', mode: 'sync', fails: 1 }]);
+
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('saved', [...fresh, ...known], 5)]), 'sync');
+		expect(second.sent.map((s) => s.id)).toEqual(['n10', 'n11']);
+		expect(r2.stopped).toBeNull();
+		expect(second.store.data[KEY].cursors.saved.resumes).toBeUndefined();
+	});
+
+	it('a read that fails again keeps its place and a clean run afterwards leaves nothing owed', async () => {
+		const all = ids(35);
+		const a = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(a.deps, source([failingOn(listOf('saved', all), 2)]), 'sync');
+		// Second run: page 1 (known), then page 2 is sent, then page 3 fails.
+		const b = makeDeps({ route: () => undefined, store: a.store });
+		await runListSync(b.deps, source([failingOn(listOf('saved', all), 3)]), 'sync');
+		expect(b.sent.map((s) => s.id)).toEqual(all.slice(10, 20));
+		// The newest-page pass stops at the first read's posts (they count as known); the owed first read sent page 2 and owes page 3.
+		expect(a.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '20', mode: 'first', fails: 1 }]);
+		const c = makeDeps({ route: () => undefined, store: a.store });
+		const r3 = await runListSync(c.deps, source([listOf('saved', all)]), 'sync');
+		expect(c.sent.map((s) => s.id)).toEqual(all.slice(20));
+		expect(r3.stopped).toBeNull();
+		expect(a.store.data[KEY].cursors.saved.resumes).toBeUndefined();
+	});
+
+	// A list whose page at one cursor always fails (a dead cursor), all other pages work.
+	const deadAt = (list: SyncList, dead: string): SyncList => ({
+		key: list.key,
+		async fetchPage(cursor) { if (cursor === dead) throw new Error('gone'); return list.fetchPage(cursor); },
+	});
+	const bad = { ok: false, status: 400, error: 'refused' };
+
+	it('Lathe 1: posts sent before a mid-page failure are not mistaken for old ones; all 12 new posts arrive once', async () => {
+		const known = ids(30, 'k');
+		const fresh = ids(12, 'n');
+		const all = [...fresh, ...known];
+		const base = enabled({ knownIds: known, lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		// Five sends work, the sixth is refused.
+		const first = makeDeps({ route: () => undefined, store: base, sends: [{ ok: true }, { ok: true }, { ok: true }, { ok: true }, { ok: true }, bad] });
+		const r1 = await runListSync(first.deps, source([listOf('saved', all, 20)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(r1.sent).toBe(5);
+		// Sent by a sync pass of the list 'saved'.
+		expect(first.store.data[KEY].unfinished).toEqual(['n0', 'n1', 'n2', 'n3', 'n4'].map((id) => ({ id, list: 'saved', mode: 'sync' })));
+
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('saved', all, 20)]), 'sync');
+		expect(r2.stopped).toBeNull();
+		expect(second.sent.map((s) => s.id)).toEqual(['n5', 'n6', 'n7', 'n8', 'n9', 'n10', 'n11']);
+		expect(second.store.data[KEY].unfinished).toBeUndefined();
+	});
+
+	it('Lathe 1: the same with the owed page (12 new, pages of 4, the 6th send is refused)', async () => {
+		const known = ids(30, 'k');
+		const fresh = ids(12, 'n');
+		const all = [...fresh, ...known];
+		const base = enabled({ knownIds: known, lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		const first = makeDeps({ route: () => undefined, store: base, sends: [{ ok: true }, { ok: true }, { ok: true }, { ok: true }, { ok: true }, bad] });
+		await runListSync(first.deps, source([listOf('saved', all, 4)]), 'sync');
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('saved', all, 4)]), 'sync');
+		expect(r2.stopped).toBeNull();
+		const arrived = [...first.sent.slice(0, 5), ...second.sent].map((s) => s.id);
+		expect(arrived).toEqual(fresh);
+		expect(second.store.data[KEY].cursors.saved.resumes).toBeUndefined();
+	});
+
+	it('Lathe 4: a folder sent and then the full list failing on page 1 loses nothing and sends nothing twice', async () => {
+		const folder = listOf('folder:1', ['a', 'b', 'c'], 10, { tags: ['AI'] });
+		const everything = ['a', 'b', 'c', 'd', 'e'];
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([folder, failingOn(listOf('all', everything), 1)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(first.sent.map((s) => s.id)).toEqual(['a', 'b', 'c']);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('folder:1', ['a', 'b', 'c'], 10, { tags: ['AI'] }), listOf('all', everything)]), 'sync');
+		expect(r2.stopped).toBeNull();
+		expect(second.sent.map((s) => s.id)).toEqual(['d', 'e']);
+		expect(second.store.data[KEY].unfinished).toBeUndefined();
+	});
+
+	// A list that answers 429 on its first page (the network slows us down).
+	const slowDown = (key: string): SyncList => ({ key, async fetchPage() { throw new SyncStop('rate-limited', 'slow down'); } });
+
+	it('Lathe 1b: first 100 sent, then another list is rate limited: the next sync does not import the rest of a long list', async () => {
+		const all = ids(300);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([listOf('saved', all, 25), slowDown('other')]), 'sync');
+		expect(r1.stopped).toBe('rate-limited');
+		expect(r1.sent).toBe(LIST_FIRST_RUN_POSTS);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const lst = listOf('saved', all, 25);
+		const r2 = await runListSync(second.deps, source([lst, listOf('other', ['z0'])]), 'sync');
+		expect(r2.stopped).toBeNull();
+		// Only the other list's post: the first three of 'saved' were sent by the first pass of the same list, so they count as known.
+		expect(second.sent.map((s) => s.id)).toEqual(['z0']);
+		expect(lst.cursors).toEqual([null]);
+		expect(second.store.data[KEY].unfinished).toBeUndefined();
+	});
+
+	it('Lathe 1b: a first run that fails after 60 posts is finished by the next run up to 100 in all, no duplicates', async () => {
+		const all = ids(300);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', all, 20), 4)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(r1.sent).toBe(60);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		await runListSync(second.deps, source([listOf('saved', all, 20)]), 'sync');
+		const arrived = [...first.sent, ...second.sent].map((s) => s.id);
+		expect(arrived).toEqual(all.slice(0, 100));
+		expect(new Set(arrived).size).toBe(arrived.length);
+	});
+
+	it('Lathe 2b: Load older does not clear what an unfinished sync sent', async () => {
+		const all = ids(130);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(first.deps, source([listOf('saved', all, 20)]), 'sync');
+		const entries = [{ id: 'x1', list: 'saved', mode: 'sync' }];
+		first.store.data[KEY].unfinished = entries;
+		const older = makeDeps({ route: () => undefined, store: first.store });
+		const r = await runListSync(older.deps, source([listOf('saved', all, 20)]), 'older');
+		expect(r.stopped).toBeNull();
+		// Still there (Load older's own sends are added to it), not cleared.
+		expect(older.store.data[KEY].unfinished).toEqual(expect.arrayContaining(entries));
+	});
+
+	it('Lathe 3: a post Lazy Reader refuses is counted and given up after 3 tries; later posts still arrive', async () => {
+		const all = ids(5);
+		const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		const seen: string[] = [];
+		let base = makeDeps({ route: () => undefined, store, sends: [{ ok: true }, bad] });
+		for (let run = 1; run <= 3; run++) {
+			if (run > 1) base = makeDeps({ route: () => undefined, store: base.store, sends: [bad] });
+			const r = await runListSync(base.deps, source([listOf('saved', [...all, 'old'])]), 'sync');
+			expect(r.stopped).toBe('error');
+			expect(base.store.data[KEY].failed.p1).toBe(run);
+			seen.push(...base.sent.map((s) => s.id));
+		}
+		// Given up: the fourth run skips p1 and sends the rest.
+		const last = makeDeps({ route: () => undefined, store: base.store });
+		const r4 = await runListSync(last.deps, source([listOf('saved', [...all, 'old'])]), 'sync');
+		expect(r4.stopped).toBeNull();
+		expect(last.sent.map((s) => s.id)).toEqual(['p2', 'p3', 'p4']);
+	});
+
+	// A folder holds the newest posts of a 1,000-post list; the run is cut short by a third list. The next sync must not walk the whole list.
+	for (const [name, total, inFolder, size] of [['TikTok', 1000, 30, 35], ['X', 1000, 120, 40]] as const) {
+		it(`Lathe 1c (${name}): a folder holding the newest ${inFolder} posts, then the full list of ${total}: the next sync sends nothing from it`, async () => {
+			const everything = ids(total, 'p');
+			const folderIds = everything.slice(0, inFolder);
+			const mk = (extra: SyncList[]) => [listOf('folder:1', folderIds, size, { tags: ['AI'] }), listOf('all', everything, size), ...extra];
+			const first = makeDeps({ route: () => undefined, store: enabled() });
+			const r1 = await runListSync(first.deps, source(mk([slowDown('third')])), 'sync');
+			expect(r1.stopped).toBe('rate-limited');
+			// The folder's first read (up to 100), then 100 more from the full list; nothing twice.
+			expect(first.sent.length).toBe(Math.min(inFolder, LIST_FIRST_RUN_POSTS) + LIST_FIRST_RUN_POSTS);
+			expect(new Set(first.sent.map((s) => s.id)).size).toBe(first.sent.length);
+			const all2 = listOf('all', everything, size);
+			const second = makeDeps({ route: () => undefined, store: first.store });
+			const r2 = await runListSync(second.deps, source([listOf('folder:1', folderIds, size, { tags: ['AI'] }), all2, listOf('third', ['z0'])]), 'sync');
+			expect(r2.stopped).toBeNull();
+			expect(second.sent.map((s) => s.id)).toEqual(['z0']);
+			expect(all2.cursors).toEqual([null]);
+			expect(second.store.data[KEY].unfinished).toBeUndefined();
+		});
+	}
+
+	it('Lathe 1d: the full list fails on its page 2 after the folder sent the newest 30: run 2 sends 100, not the whole list', async () => {
+		const everything = ids(1000, 'n');
+		const folderIds = everything.slice(0, 30);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([listOf('folder', folderIds, 30), failingOn(listOf('favorites', everything, 30), 2)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(first.sent.length).toBe(30);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('folder', folderIds, 30), listOf('favorites', everything, 30)]), 'sync');
+		expect(r2.stopped).toBeNull();
+		expect(second.sent.length).toBe(LIST_FIRST_RUN_POSTS);
+		const arrived = [...first.sent, ...second.sent].map((s) => s.id);
+		expect(new Set(arrived).size).toBe(arrived.length);
+		expect(arrived).toEqual(everything.slice(0, 130));
+	});
+
+	it('Lathe 3b: only 400, 413 and 422 count against a post', async () => {
+		for (const status of [404, 405, 409, 418]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [{ ok: false, status }] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({});
+		}
+		for (const status of [400, 413, 422]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [{ ok: false, status }] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({ p0: 1 });
+		}
+	});
+
+	it('Lathe 3: a 401, a 429 or a 5xx is not counted against the post', async () => {
+		for (const refused of [{ ok: false, status: 429 }, { ok: false, status: 503 }, { ok: false }]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [refused, refused, refused] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({});
+		}
+		const t = makeDeps({ route: () => undefined, store: enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } }), sends: [{ ok: false, status: 401 }] });
+		const r = await runListSync(t.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+		expect(r.stopped).toBe('token');
+		expect(t.store.data[KEY].failed).toEqual({});
+	});
+
+	it('Lathe 2: a dead owed page is dropped after 3 runs, and the other lists run every time', async () => {
+		const all = ids(25);
+		// An earlier run left page 'stale' owed; the list no longer accepts that cursor. Its newest page works.
+		const store = enabled({
+			knownIds: [...all, 'o0'],
+			lastSuccess: 5,
+			cursors: {
+				saved: { older: 'stale', exhausted: false, started: true, resumes: [{ cursor: 'stale', mode: 'first' }] },
+				other: { older: null, exhausted: true, started: true },
+			},
+		});
+		const lists = (extra: string[]) => [deadAt(listOf('saved', all), 'stale'), listOf('other', ['o0', ...extra])];
+		const base = makeDeps({ route: () => undefined, store });
+		const resumesOf = () => base.store.data[KEY].cursors.saved.resumes;
+		const seen: Array<string[]> = [];
+		const outcomes: Array<string | null> = [];
+		let sentOther = 0;
+		for (let run = 1; run <= 4; run++) {
+			const d = makeDeps({ route: () => undefined, store: base.store });
+			const r = await runListSync(d.deps, source(lists([`x${run}`])), 'sync');
+			outcomes.push(r.stopped);
+			seen.push(d.sent.map((s) => s.id));
+			sentOther += d.sent.filter((s) => s.id.startsWith('x')).length;
+			if (run === 1) expect(resumesOf()).toEqual([{ cursor: 'stale', mode: 'first', fails: 1 }]);
+			if (run === 2) expect(resumesOf()).toEqual([{ cursor: 'stale', mode: 'first', fails: 2 }]);
+			if (run === 3) expect(resumesOf()).toBeUndefined();
+		}
+		// The dead page is reported for 3 runs, then given up and the 4th run is clean.
+		expect(outcomes).toEqual(['error', 'error', 'error', null]);
+		// The second list ran in every run, although the first one failed: one new post each.
+		expect(seen).toEqual([['x1'], ['x2'], ['x3'], ['x4']]);
+		expect(sentOther).toBe(4);
+		// Load older keeps its own place.
+		expect(base.store.data[KEY].cursors.saved.older).toBe('stale');
+	});
+
+	it('Lathe 2: a failing newest page does not count against the owed pages', async () => {
+		const all = ids(25);
+		const a = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(a.deps, source([failingOn(listOf('saved', all), 2)]), 'sync');
+		for (let i = 0; i < 5; i++) {
+			const down = makeDeps({ route: () => undefined, store: a.store });
+			const r = await runListSync(down.deps, source([failingOn(listOf('saved', all), 1)]), 'sync');
+			expect(r.stopped).toBe('error');
+		}
+		expect(a.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '10', mode: 'first', fails: 1 }]);
+	});
+
+	it('Lathe 5: an owed first read does not move Load older back', async () => {
+		const all = ids(260);
+		// Load older has already gone to page 150; a first read of this list is still owed from 50.
+		const store = enabled({
+			knownIds: all,
+			lastSuccess: 5,
+			cursors: { saved: { older: '150', exhausted: false, started: true, resumes: [{ cursor: '50', mode: 'first' }] } },
+		});
+		const { deps, store: s } = makeDeps({ route: () => undefined, store });
+		const r = await runListSync(deps, source([listOf('saved', all, 50)], { firstRunPosts: 60 }), 'sync');
+		expect(r.stopped).toBeNull();
+		expect(s.data[KEY].cursors.saved).toEqual({ older: '150', exhausted: false, started: true });
+	});
+
+	it('Lathe 5: an owed first read does not undo a list that Load older already finished', async () => {
+		const all = ids(120);
+		const store = enabled({
+			knownIds: all,
+			lastSuccess: 5,
+			cursors: { saved: { older: null, exhausted: true, started: true, resumes: [{ cursor: '40', mode: 'first' }] } },
+		});
+		const { deps, store: s } = makeDeps({ route: () => undefined, store });
+		await runListSync(deps, source([listOf('saved', all, 40)], { firstRunPosts: 50 }), 'sync');
+		expect(s.data[KEY].cursors.saved).toEqual({ older: null, exhausted: true, started: true });
+	});
+
 	it('a post in a tagged list is sent once with its tag; the list of everything does not stop on it', async () => {
 		const folder = listOf('folder:1', ['a', 'b', 'c'], 10, { tags: ['AI'] });
 		const everything = listOf('all', ['a', 'b', 'c', 'd']);
@@ -120,7 +442,8 @@ describe('runListSync', () => {
 		expect(store.data[KEY].knownIds).toEqual(['a', 'b']);
 		expect(store.data[KEY].lastError).toBe('Slow down.');
 		// Started after one page: the next sync is a normal one and Load older goes on from page 2.
-		expect(store.data[KEY].cursors.saved).toEqual({ older: '2', exhausted: false, started: true });
+		// ...and the page it still owes is stored, so the next sync reads it too.
+		expect(store.data[KEY].cursors.saved).toEqual({ older: '2', exhausted: false, started: true, resumes: [{ cursor: '2', mode: 'first' }] });
 	});
 
 	it('signed out is a state, not an error', async () => {

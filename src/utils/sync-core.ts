@@ -11,6 +11,29 @@ export interface ListCursor {
 	exhausted: boolean;
 	// The list has had its first read.
 	started: boolean;
+	// Reads that stopped before their end (the network failed after a page was in) and the
+	// next page each still owes, newest first. A later sync reads them after its own pass.
+	resumes?: ListResume[];
+}
+
+/** Where an unfinished read of a list goes on: the next unread page and the rules it ran under. */
+export interface ListResume {
+	cursor: string;
+	// 'first': a first read (sends up to the limit, no stop at known posts). 'sync': a later sync (stops at 3 known in a row).
+	mode: 'first' | 'sync';
+	// Runs in a row in which fetching this page failed while the same list's newest page worked.
+	// At LIST_RESUME_MAX_FAILS the entry is dropped (a dead cursor must not block the network).
+	fails?: number;
+}
+
+/** A post sent by a run that did not finish: which list sent it and under which rules. */
+export interface UnfinishedSend {
+	id: string;
+	list: string;
+	mode: 'first' | 'sync';
+	// A first read of this list met the post, but another list sent it: it counts as known for the
+	// next sync of this list, and not toward the first read's limit.
+	seen?: boolean;
 }
 
 export interface SyncStore {
@@ -42,6 +65,13 @@ export interface SyncState {
 	lists?: Record<string, { seen: number; exhausted: boolean; stalls?: number }>;
 	// READ-581: one cursor per list for the networks run by sync-list.ts.
 	cursors?: Record<string, ListCursor>;
+	// READ-581: posts sent since the last sync that finished, with the list and the rules ('first'
+	// or 'sync') that sent them. A run that failed part-way leaves them here. The next run skips a
+	// post sent by a 'sync' pass or by another list without counting it as "already saved" toward its
+	// stop at 3 known in a row, so the posts after it are still read. A post a 'first' pass of the
+	// same list sent does count: a first read is capped, and a sync that walked past it would
+	// import the whole list. Cleared by a finished sync (not by Load older).
+	unfinished?: UnfinishedSend[];
 	// READ-581: per-network switches (X: likes, threads).
 	options?: Record<string, boolean>;
 	// 'signed-out' is a state, not an error: the settings page words it softly.
