@@ -28,6 +28,7 @@ vi.mock('./medium-sync', async (orig) => ({
 // READ-581: the five list networks, each a spy that records its run kind.
 const listResult = vi.hoisted(() => (name: string) => vi.fn(async (_d: unknown, kind: string) => { calls.push(`${name}:${kind}`); return { sent: 2, stopped: null, message: null }; }));
 vi.mock('./page-fetch', () => ({ pageFetch: vi.fn(), pageRead: vi.fn(), closePageFetchTab: vi.fn(async () => {}) }));
+vi.mock('./in-page-deps', () => ({ inPageDeps: () => ({}), closeInPageTab: vi.fn(async () => {}) }));
 vi.mock('./reddit-sync',() => ({ runRedditSync: listResult('reddit') }));
 vi.mock('./x-sync', () => ({ runXSync: listResult('x') }));
 vi.mock('./threads-sync', () => ({ runThreadsSync: listResult('threads') }));

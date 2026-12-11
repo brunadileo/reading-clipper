@@ -1,13 +1,14 @@
 // READ-385: the store build (webpack --env STORE=1) swaps every experimental sync
 // module for this file (NormalModuleReplacementPlugin in webpack.config.js), so the
 // Chrome and Edge store zips carry none of the Instagram, YouTube, Medium, Reddit,
-// X, Threads, LinkedIn or TikTok sync code, nor the SAPISID cookie reader. Only the
-// names the runner and Settings import exist here. The runner never routes to them
-// in the store build (SYNC_SERVICES is Substack only); if anything did, it fails loud.
+// X, Threads, LinkedIn or TikTok sync code, nor the SAPISID cookie reader or the
+// in-page fetch helper. Only the names the runner and Settings import exist here.
+// The runner never routes to them in the store build (SYNC_SERVICES is Substack
+// only); if anything did, the call fails as a rejected promise, never a throw.
 // Substack, the waiting-articles finisher and YouTube captions for waiting saves
 // (youtube-transcript.ts) are not replaced.
 
-const absent = (): never => {
+const absent = async (): Promise<never> => {
 	throw new Error('This sync is not part of the store build.');
 };
 
@@ -27,8 +28,11 @@ export const fetchIsAdmin = absent;
 
 export const closeLeftoverMediumWindow = async (): Promise<void> => {};
 export const releaseMediumOffscreen = async (): Promise<void> => {};
+// in-page-deps.ts: no cookie reader and no in-page fetch in the store build.
+export const inPageDeps = (): Record<string, never> => ({});
+export const closeInPageTab = async (): Promise<void> => {};
 
-// Settings helpers: the rows are hidden in the store build and never set up, so these
+// Settings helpers: the rows are gone from the store page and never set up, so these
 // only keep the import list satisfied.
 export const creditWarning = (): string | null => null;
 export const costWarning = (): string | null => null;

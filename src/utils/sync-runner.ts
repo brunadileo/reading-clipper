@@ -15,7 +15,7 @@ import { readYouTubeTranscript } from './youtube-transcript';
 import { buildAuthorization } from './sapisid-hash';
 import { runMediumSync, type MediumRunResult } from './medium-sync';
 import { closeLeftoverMediumWindow, makeMediumDeps, releaseMediumOffscreen } from './medium-runner';
-import { closePageFetchTab, pageFetch, pageRead } from './page-fetch';
+import { closeInPageTab, inPageDeps } from './in-page-deps';
 import { runRedditSync } from './reddit-sync';
 import { runXSync } from './x-sync';
 import { runThreadsSync } from './threads-sync';
@@ -66,27 +66,9 @@ function makeDeps(service: SyncService): SyncDeps {
 			});
 			return postCapture(body, settings.captureUrl, settings.token);
 		},
-		cookie: readCookie,
-		pageFetch,
-		pageRead,
+		// The cookie reader and the in-page fetch (the store build has neither: in-page-deps.ts is swapped for a stub).
+		...inPageDeps(),
 	};
-}
-
-/**
- * READ-581: one cookie of a site, for the csrf header X and LinkedIn ask for.
- * Needs the optional `cookies` permission; without it chrome.cookies is absent
- * and the sync reports "sign in". The value is handed to the sync only, which
- * sends it back to the same site.
- */
-async function readCookie(url: string, name: string): Promise<string | null> {
-	const api = typeof chrome !== 'undefined' ? (chrome as any).cookies : undefined;
-	if (!api?.get) return null;
-	try {
-		const found = await api.get({ url, name });
-		return typeof found?.value === 'string' && found.value ? found.value : null;
-	} catch {
-		return null;
-	}
 }
 
 // READ-581: the networks run by sync-list.ts. LinkedIn is strict about automated
@@ -118,7 +100,7 @@ async function runList(service: ListService, kind: ListRunKind): Promise<string>
 		return listLine(def.name, await def.run(makeDeps(service), kind));
 	} finally {
 		// A background tab opened for a request sent from the site's own page (Threads).
-		await closePageFetchTab().catch(() => {});
+		await closeInPageTab().catch(() => {});
 	}
 }
 
@@ -420,13 +402,13 @@ export function initSyncRunner(): void {
 			})());
 		}
 		// YouTube settings: check a pasted playlist (title or the reason it fails).
-		if (req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {
+		if (!IS_STORE_BUILD && req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {
 			if (!fromSettings) return undefined;
 			const input = req.input;
 			return reply(checkPlaylist(makeDeps('youtube'), input));
 		}
 		// YouTube settings: Watch later, the checked playlist, Include Shorts. Not while a run holds the state.
-		if (req.action === 'youtubeSetConfig' && req.change && typeof req.change === 'object') {
+		if (!IS_STORE_BUILD && req.action === 'youtubeSetConfig' && req.change && typeof req.change === 'object') {
 			if (!fromSettings) return undefined;
 			const change = req.change as YoutubeConfigChange & { playlistInput?: string };
 			return reply((async () => {

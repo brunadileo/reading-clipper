@@ -20,7 +20,7 @@
 		"dev:safari": "webpack --watch --env BROWSER=safari --mode development",
 		"build:chrome": "webpack --env BROWSER=chrome --mode production",
 		"build:store": "webpack --env BROWSER=chrome --env STORE=1 --mode production",
-		"check:store": "node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-chrome.zip",
+		"check:store": "npm run build:chrome && npm run build:store && node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-chrome.zip && node scripts/check-store-bundle.mjs dist --expect-present",
 		"build:firefox": "webpack --env BROWSER=firefox --mode production",
 		"build:safari": "webpack --env BROWSER=safari --mode production",
 		"build": "npm run build:chrome && npm run build:firefox && npm run build:safari",

@@ -1,6 +1,6 @@
 // READ-385: the store zips (Chrome and Edge) must carry none of the experimental sync
 // code. Usage: node scripts/check-store-bundle.mjs <store zip | directory> [--expect-present]
-// Fails (exit 1) if any marker below is found in a .js file. With --expect-present it
+// Fails (exit 1) if any marker below is found in a .js or .html file. With --expect-present it
 // instead fails if a marker is missing: run it on a normal build to prove the markers
 // are still real strings of the sync code.
 import { execFileSync } from 'node:child_process';
@@ -21,6 +21,8 @@ const MARKERS = {
 	'admin role check': 'getMyRole',
 	linkedin: 'csrf-token',
 	medium: 'Catalog:',
+	'in-page fetch helper': 'pageFetch',
+	'Settings rows (.html)': 'data-service="instagram"',
 };
 
 const [target, flag] = process.argv.slice(2);
@@ -39,7 +41,7 @@ if (target.endsWith('.zip')) {
 function jsFiles(d) {
 	return readdirSync(d).flatMap((name) => {
 		const p = join(d, name);
-		return statSync(p).isDirectory() ? jsFiles(p) : p.endsWith('.js') ? [p] : [];
+		return statSync(p).isDirectory() ? jsFiles(p) : p.endsWith('.js') || p.endsWith('.html') ? [p] : [];
 	});
 }
 
