@@ -21,6 +21,9 @@ export interface ListResume {
 	cursor: string;
 	// 'first': a first read (sends up to the limit, no stop at known posts). 'sync': a later sync (stops at 3 known in a row).
 	mode: 'first' | 'sync';
+	// Runs in a row in which fetching this page failed while the same list's newest page worked.
+	// At LIST_RESUME_MAX_FAILS the entry is dropped (a dead cursor must not block the network).
+	fails?: number;
 }
 
 export interface SyncStore {
@@ -52,6 +55,10 @@ export interface SyncState {
 	lists?: Record<string, { seen: number; exhausted: boolean; stalls?: number }>;
 	// READ-581: one cursor per list for the networks run by sync-list.ts.
 	cursors?: Record<string, ListCursor>;
+	// READ-581: ids sent since the last run that finished. A run that failed part-way leaves them
+	// here; the next run skips them without counting them as "already saved" toward its stop at 3
+	// known posts in a row, so the posts after them are still read. Cleared by a finished run.
+	unfinished?: string[];
 	// READ-581: per-network switches (X: likes, threads).
 	options?: Record<string, boolean>;
 	// 'signed-out' is a state, not an error: the settings page words it softly.
