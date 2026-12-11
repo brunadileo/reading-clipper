@@ -48,6 +48,11 @@
 		{
 			"matches": ["http://*/*", "https://*/*"],
 			"js": ["content-loader.js"]
+		},
+		{
+			"matches": ["https://lazyreader.app/*"],
+			"js": ["lazyreader-relay.js"],
+			"run_at": "document_start"
 		}
 	],
 	"web_accessible_resources": [
@@ -85,7 +90,7 @@
 	},
 	"browser_specific_settings": {
 		"gecko": {
-			"id": "clipper@obsidian.md",
+			"id": "clipper@lazyreader.app",
 			"strict_min_version": "113.0",
 			"data_collection_permissions": {
 				"required": ["none"]
