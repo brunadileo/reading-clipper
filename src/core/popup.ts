@@ -12,6 +12,7 @@ import { escapeHtml, unescapeValue } from '../utils/string-utils';
 import { loadTemplates, createDefaultTemplate } from '../managers/template-manager';
 import browser from '../utils/browser-polyfill';
 import { CONNECT_URL } from '../utils/reading-token';
+import { APP_OPEN_URL, IS_SAFARI_APP, appConnected } from '../utils/safari-app';
 import { addBrowserClassToHtml, detectBrowser } from '../utils/browser-detection';
 import { createElementWithClass } from '../utils/dom-utils';
 import { initializeInterpreter, handleInterpreterUI, collectPromptVariables } from '../utils/interpreter';
@@ -364,7 +365,9 @@ document.addEventListener('DOMContentLoaded', async function() {
 			}
 		}
 		const settingsButton = document.getElementById('open-settings');
-		if (settingsButton) {
+		if (settingsButton && IS_SAFARI_APP) {
+			settingsButton.hidden = true; // no Settings page in the Safari build (READ-383)
+		} else if (settingsButton) {
 			settingsButton.addEventListener('click', async function() {
 				try {
 					await browser.runtime.sendMessage({ action: "openOptionsPage" });
@@ -1058,14 +1061,15 @@ async function getReplacedTemplate(template: Template, variables: { [key: string
 	return replacedTemplate;
 }
 
-// READ-236: foot line from the stored token only, no network call.
+// READ-236: foot line from the stored token only, no network call. In Safari the app says whether it has one (READ-383).
 async function updateConnectionFoot(): Promise<void> {
 	const dot = document.getElementById('foot-dot');
 	const label = document.getElementById('foot-state');
 	if (!dot || !label) return;
 	try {
-		const { token } = await loadReadingSettings();
-		const connected = token.trim().length > 0;
+		const connected = IS_SAFARI_APP
+			? await appConnected((message) => browser.runtime.sendNativeMessage('application.id', message))
+			: (await loadReadingSettings()).token.trim().length > 0;
 		label.textContent = getMessage(connected ? 'popupConnected' : 'popupNotConnected');
 		dot.classList.toggle('lr-dot-ok', connected);
 		dot.classList.toggle('lr-dot-amber', !connected);
@@ -1421,7 +1425,7 @@ async function handleClipObsidian(): Promise<void> {
 			title: noteName,
 			siteName: currentVariables['{{site}}'] || '',
 			text: noteContentField.value,
-			via: 'chrome-clipper',
+			via: 'chrome-clipper', // the Safari build drops it: the app names its own channel (READ-383)
 			note: capReadingNote((document.getElementById('reading-note') as HTMLTextAreaElement | null)?.value ?? ''),
 		});
 
@@ -1438,7 +1442,7 @@ async function handleClipObsidian(): Promise<void> {
 			}
 		} else if (result.status === 401) {
 			// No token, or the server rejected it: offer the explicit connect.
-			showReadingRetry(getMessage('readingTokenRejected'), true);
+			showReadingRetry(getMessage(IS_SAFARI_APP ? 'readingSignInApp' : 'readingTokenRejected'), true);
 		} else {
 			// Reading's own error text when it sent one, so the popup says why.
 			const statusText = result.error || (result.status ? String(result.status) : getMessage('unknownError'));
@@ -1497,8 +1501,9 @@ export function showReadingRetry(message: string, offerSignIn = false): void {
 	const signInBtn = document.getElementById('reading-sign-in') as HTMLButtonElement | null;
 	if (signInBtn) {
 		signInBtn.style.display = offerSignIn ? 'inline-flex' : 'none';
+		if (IS_SAFARI_APP) signInBtn.textContent = getMessage('openTheApp');
 		signInBtn.onclick = () => {
-			void browser.tabs.create({ url: CONNECT_URL });
+			void browser.tabs.create({ url: IS_SAFARI_APP ? APP_OPEN_URL : CONNECT_URL });
 			window.close();
 		};
 	}

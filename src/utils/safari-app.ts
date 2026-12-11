@@ -1,0 +1,39 @@
+// READ-383: the Safari build ships inside the Lazy Reader app (lazyreader repo, mobile/ios/App/SafariExtension).
+// It has no sign-in and no request code of its own: the background worker hands the page to the app's extension
+// handler (SafariWebExtensionHandler.swift), which saves it with the share sheet's code (ShareCore.swift) and the
+// token the app stored at sign-in. The token never reaches JavaScript. Tests and the other builds see false.
+import type { ReadingCaptureBody, ReadingSendResult } from './reading-sender';
+
+declare const SAFARI_APP: boolean;
+
+export const IS_SAFARI_APP: boolean = typeof SAFARI_APP !== 'undefined' && SAFARI_APP === true;
+
+/** The app's own URL scheme (CFBundleURLSchemes in mobile/ios/App/App/Info.plist). */
+export const APP_OPEN_URL = 'com.base6aa92d137cffc999b31367fb.app://open';
+
+export type NativeSend = (message: Record<string, unknown>) => Promise<unknown>;
+
+/** Saves through the app. 401 means nobody is signed in to the app, or the server turned its token away. */
+export async function captureThroughApp(body: ReadingCaptureBody, send: NativeSend): Promise<ReadingSendResult> {
+	try {
+		const reply = await send({
+			type: 'save',
+			url: body.url,
+			title: body.title,
+			siteName: body.site_name,
+			...(body.text ? { text: body.text } : {}),
+			...(body.note ? { note: body.note } : {}),
+		}) as ReadingSendResult | undefined | null;
+		if (!reply || typeof reply.ok !== 'boolean') return { ok: false, error: 'The Lazy Reader app did not answer' };
+		return reply;
+	} catch (error) {
+		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/** Whether the app holds a token. Throws when the app does not answer, so the caller can say nothing. */
+export async function appConnected(send: NativeSend): Promise<boolean> {
+	const reply = await send({ type: 'status' }) as { connected?: unknown } | undefined | null;
+	if (typeof reply?.connected !== 'boolean') throw new Error('The Lazy Reader app did not answer');
+	return reply.connected;
+}

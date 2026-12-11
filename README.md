@@ -78,14 +78,7 @@ If you want to run the extension permanently you can do so with the Nightly or D
 3. Double-click the preference, or right-click and select "Toggle", to set it to `false`.
 4. Go to `about:addons` > gear icon > **Install Add-on From File…**
 
-For iOS Simulator testing on macOS:
-
-1. Run `npm run build` to build the extension
-2. Open `xcode/Obsidian Web Clipper/Obsidian Web Clipper.xcodeproj` in Xcode
-3. Select the **Obsidian Web Clipper (iOS)** scheme from the scheme selector
-4. Choose an iOS Simulator device and click **Run** to build and launch the app
-5. Once the app is running on the simulator, open **Safari**
-6. Navigate to a webpage and tap the **Extensions** button in Safari to access the Web Clipper extension
+For Safari: `npm run build:safari` makes the web part of the extension that ships inside the Lazy Reader app. It saves the open page only and has no sign-in of its own: the app saves the page with its own code (`src/utils/safari-app.ts`). The Xcode target, and the script that copies `dist_safari` into it, live in the lazyreader repo (`mobile/ios/App/SafariExtension`, `mobile/scripts/sync-safari-extension.sh`). The `xcode/` folder here is the upstream Obsidian app and is not used.
 
 ### Run tests
 

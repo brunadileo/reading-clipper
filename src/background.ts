@@ -8,6 +8,7 @@ import { debugLog } from './utils/debug';
 import { incrementStat, saveReadingSettings, loadReadingSettings } from './utils/storage-utils';
 import { hasStoredHighlights } from './utils/url-utils';
 import { IS_STORE_BUILD } from './utils/store-build';
+import { IS_SAFARI_APP, captureThroughApp } from './utils/safari-app';
 import { initSyncRunner } from './utils/sync-runner';
 import { initWaitingRunner } from './utils/waiting-runner';
 import { initClipperPush } from './utils/clipper-push-runner';
@@ -844,6 +845,13 @@ browser.runtime.onMessage.addListener((request: unknown, sender: browser.Runtime
 			const token = (typedRequest as any).token as string | undefined;
 			const body = (typedRequest as any).body;
 
+			// READ-383: in Safari the app saves it, with its own sign-in.
+			if (IS_SAFARI_APP) {
+				// Safari ignores the application id and always answers from the app's own extension.
+				void captureThroughApp(body, (message) => browser.runtime.sendNativeMessage('application.id', message)).then(sendResponse);
+				return true;
+			}
+
 			if (!captureUrl) {
 				sendResponse({ ok: false, error: 'Missing capture URL' });
 				return true;
@@ -1117,7 +1125,8 @@ const debouncedUpdateContextMenu = debounce(async (tabId: number) => {
 		}
 
 		// READ-442: Add to a list ships in every build, so it sits after the store cut above.
-		await createAddToListMenu();
+		// Not in Safari: it needs a token in the extension, and there the app keeps it (READ-383).
+		if (!IS_SAFARI_APP) await createAddToListMenu();
 	} catch (error) {
 		console.error('Error updating context menu:', error);
 	} finally {
@@ -1154,7 +1163,8 @@ browser.contextMenus.onClicked.addListener(async (info, tab) => {
 browser.runtime.onInstalled.addListener((details) => {
 	debouncedUpdateContextMenu(-1); // Use a dummy tabId for initial creation
 	// READ-233: first run opens Settings > Connection once, so the user can sign in.
-	if (details.reason === 'install') {
+	// The Safari build has no Settings page: the app holds the sign-in (READ-383).
+	if (details.reason === 'install' && !IS_SAFARI_APP) {
 		browser.tabs.create({ url: browser.runtime.getURL('settings.html#connection') }).catch(() => {});
 	}
 });
@@ -1385,9 +1395,12 @@ browser.storage.onChanged.addListener((changes, area) => {
 });
 
 // READ-37/39: Substack and Instagram sync (off until the user turns each on in Settings).
-initSyncRunner();
-initWaitingRunner();
-initClipperPush();
+// Not in the Safari build, which saves the open page only (READ-383).
+if (!IS_SAFARI_APP) {
+	initSyncRunner();
+	initWaitingRunner();
+	initClipperPush();
+}
 
 // Initialize the extension
 initialize().catch(error => {

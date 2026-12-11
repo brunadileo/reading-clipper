@@ -250,3 +250,23 @@
 		box-shadow: 0 0 0 1px hsl(var(--border)), var(--shadow-1);
 	}
 }
+
+
+// READ-383: in Safari on iPhone the popup is a sheet with the extension's name and a Done button on top, so
+// the header would say it twice. Buttons keep the Lazy Reader shape (mobile.scss rounds them fully), and the
+// last line stays clear of the sheet's round corners.
+.is-mobile-safari #popup-container {
+	.lr-popup-head {
+		display: none;
+	}
+	.lr-popup-foot {
+		padding-inline: 24px;
+		padding-bottom: 24px;
+	}
+}
+.is-mobile #popup-container,
+.is-tablet #popup-container {
+	.lr-btn {
+		border-radius: var(--radius-btn);
+	}
+}

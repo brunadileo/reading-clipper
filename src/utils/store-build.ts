@@ -1,4 +1,5 @@
-// READ-48: true in the Chrome Web Store build (webpack --env STORE=1). The
+// READ-48: true in the Chrome Web Store build (webpack --env STORE=1) and in
+// the Safari build inside the Lazy Reader app (READ-383, see safari-app.ts). The
 // store build ships the page-saving purpose only: no highlighter, reader view,
 // side panel or Instagram sync, and the Substack sync plus waiting-article
 // finisher stay behind optional permissions. Tests and the default build see false.

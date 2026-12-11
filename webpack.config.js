@@ -40,6 +40,9 @@ module.exports = (env, argv) => {
 	// READ-48: STORE=1 builds the Chrome Web Store package (trimmed manifest, no
 	// key, no source maps, own zip name). The default build stays as it is.
 	const isStore = !!env.STORE && !isFirefox && !isSafari;
+	// READ-383: the Safari build ships inside the Lazy Reader app. It saves pages
+	// only, like the store build, and leaves out the files it never opens.
+	const pageSaveOnly = isStore || isSafari;
 
 	const getOutputDir = () => {
 		if (isProduction) {
@@ -56,19 +59,21 @@ module.exports = (env, argv) => {
 	const mainConfig = {
 		mode: argv.mode,
 		entry: {
-			'content-loader': './src/content-loader.ts',
 			popup: './src/core/popup.ts',
-			settings: './src/core/settings.ts',
-			highlights: './src/core/highlights.ts',
-			'reader-page': './src/core/reader-view.ts',
 			content: './src/content.ts',
 			background: './src/background.ts',
 			style: './src/style.scss',
-			highlighter: './src/highlighter.scss',
-			reader: './src/reader.scss',
-			'reader-script': './src/reader-script.ts',
-			offscreen: './src/offscreen.ts',
-			'lazyreader-relay': './src/lazyreader-relay.ts'
+			...(isSafari ? {} : {
+				'content-loader': './src/content-loader.ts',
+				settings: './src/core/settings.ts',
+				highlights: './src/core/highlights.ts',
+				'reader-page': './src/core/reader-view.ts',
+				highlighter: './src/highlighter.scss',
+				reader: './src/reader.scss',
+				'reader-script': './src/reader-script.ts',
+				offscreen: './src/offscreen.ts',
+				'lazyreader-relay': './src/lazyreader-relay.ts'
+			})
 		},
 		output: {
 			path: path.resolve(__dirname, outputDir),
@@ -174,21 +179,23 @@ module.exports = (env, argv) => {
 							  (isSafari ? "src/manifest.safari.json" : (isStore ? "src/manifest.store.json" : "src/manifest.chrome.json")), 
 						to: "manifest.json" 
 					},
-					...(isStore ? [
+					...(pageSaveOnly ? [
 						{ from: "LICENSE", to: "LICENSE", toType: "file" },
 						{ from: "THIRD-PARTY.txt", to: "THIRD-PARTY.txt", toType: "file" }
 					] : []),
 					{ from: "src/popup.html", to: "popup.html" },
-					{ from: "src/offscreen.html", to: "offscreen.html" },
-					{ from: "src/side-panel.html", to: "side-panel.html" },
-					{
-						from: "src/settings.html",
-						to: "settings.html",
-						// READ-385: the store copy has no rows for the experimental syncs (and no note about them).
-						...(isStore ? { transform: (content) => stripExperimentalSyncRows(content.toString()) } : {}),
-					},
-					{ from: "src/highlights.html", to: "highlights.html" },
-					{ from: "src/reader.html", to: "reader.html" },
+					...(isSafari ? [] : [
+						{ from: "src/offscreen.html", to: "offscreen.html" },
+						{ from: "src/side-panel.html", to: "side-panel.html" },
+						{
+							from: "src/settings.html",
+							to: "settings.html",
+							// READ-385: the store copy has no rows for the experimental syncs (and no note about them).
+							...(isStore ? { transform: (content) => stripExperimentalSyncRows(content.toString()) } : {}),
+						},
+						{ from: "src/highlights.html", to: "highlights.html" },
+						{ from: "src/reader.html", to: "reader.html" }
+					]),
 					{ from: "src/icons", to: "icons" },
 					{ from: "src/fonts", to: "fonts" },
 					{ from: "node_modules/webextension-polyfill/dist/browser-polyfill.min.js", to: "browser-polyfill.min.js" },
@@ -212,7 +219,8 @@ module.exports = (env, argv) => {
 			new webpack.DefinePlugin({
 				'process.env.NODE_ENV': JSON.stringify(argv.mode),
 				'DEBUG_MODE': JSON.stringify(!isProduction),
-				'STORE_BUILD': JSON.stringify(isStore)
+				'STORE_BUILD': JSON.stringify(pageSaveOnly),
+				'SAFARI_APP': JSON.stringify(isSafari)
 			}),
 			...(isProduction ? [
 				new ZipPlugin({
