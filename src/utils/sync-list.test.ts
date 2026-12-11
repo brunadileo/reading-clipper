@@ -287,6 +287,22 @@ describe('runListSync', () => {
 		});
 	}
 
+	it('Lathe 1d: the full list fails on its page 2 after the folder sent the newest 30: run 2 sends 100, not the whole list', async () => {
+		const everything = ids(1000, 'n');
+		const folderIds = everything.slice(0, 30);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([listOf('folder', folderIds, 30), failingOn(listOf('favorites', everything, 30), 2)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(first.sent.length).toBe(30);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const r2 = await runListSync(second.deps, source([listOf('folder', folderIds, 30), listOf('favorites', everything, 30)]), 'sync');
+		expect(r2.stopped).toBeNull();
+		expect(second.sent.length).toBe(LIST_FIRST_RUN_POSTS);
+		const arrived = [...first.sent, ...second.sent].map((s) => s.id);
+		expect(new Set(arrived).size).toBe(arrived.length);
+		expect(arrived).toEqual(everything.slice(0, 130));
+	});
+
 	it('Lathe 3b: only 400, 413 and 422 count against a post', async () => {
 		for (const status of [404, 405, 409, 418]) {
 			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
