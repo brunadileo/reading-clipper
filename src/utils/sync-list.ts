@@ -3,7 +3,7 @@
 // how to find its lists and how to read one page; the rules here (first run,
 // stop at known posts, Load older, send per page) are the same for all of them.
 // Pure TypeScript with injected storage, fetch and timers.
-import { loadState, saveState, sendWithRetry, MAX_KNOWN_IDS, type ListCursor, type ListResume, type SyncDeps, type SyncPost, type SyncService } from './sync-core';
+import { isTransientSend, loadState, saveState, sendWithRetry, MAX_ATTEMPTS, MAX_KNOWN_IDS, type ListCursor, type ListResume, type SyncDeps, type SyncPost, type SyncService, type UnfinishedSend } from './sync-core';
 
 export const LIST_FIRST_RUN_POSTS = 100;
 export const LIST_PAGE_DELAY_MS = 2500;
@@ -114,7 +114,18 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	// Sent by an earlier run that did not finish. They are in knownIds, but they are not "already
 	// saved before": skipping them without counting keeps the stop at 3 known from hiding the
 	// posts after them. Posts sent in this run are skipped the same way.
-	const carried = new Set(state.unfinished ?? []);
+	const carriedAll = new Set<string>();
+	// Sent by a 'first' pass of the list with that key: these still count as known inside the same list.
+	const carriedFirst = new Set<string>();
+	const firstCarriedOf = new Map<string, number>();
+	for (const u of (state.unfinished ?? []) as Array<UnfinishedSend | string>) {
+		const entry: UnfinishedSend = typeof u === 'string' ? { id: u, list: '', mode: 'sync' } : u;
+		carriedAll.add(entry.id);
+		if (entry.mode === 'first') {
+			carriedFirst.add(`${entry.list}\u0000${entry.id}`);
+			firstCarriedOf.set(entry.list, (firstCarriedOf.get(entry.list) ?? 0) + 1);
+		}
+	}
 	const sentNow = new Set<string>();
 	let firstFetch = true;
 	let firstSend = true;
@@ -184,7 +195,8 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 		// while nobody else has: Load older may have gone past it, or the list may be at its end already.
 		let movesOlder = isOlder || (firstRun && (pass.cursor === null || (!cur.exhausted && cur.older === pass.cursor)));
 		let taken = 0;
-		let looked = 0;
+		// A first read counts what an earlier first pass of this list sent before it failed: the limit is for the whole read.
+		let looked = firstRun ? firstCarriedOf.get(list.key) ?? 0 : 0;
 		let knownRun = 0;
 		let inFetch = false;
 		try {
@@ -203,7 +215,12 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 				let used = 0;
 				for (const found of page.posts) {
 					used++;
-					if (sentNow.has(found.id) || carried.has(found.id)) continue;
+					if (sentNow.has(found.id)) continue;
+					// Sent by an earlier unfinished run: skipped without counting, except what a first pass of this
+					// same list sent, which a later sync counts as known (so it stops at 3 of them).
+					if (carriedAll.has(found.id) && (firstRun || isOlder || !carriedFirst.has(`${list.key}\u0000${found.id}`))) continue;
+					// Refused MAX_ATTEMPTS times: given up on, like Substack's failed posts.
+					if ((state.failed[found.id] ?? 0) >= MAX_ATTEMPTS) continue;
 					if (knownBefore.has(found.id)) {
 						knownRun++;
 						// Newest first: three already-saved posts in a row mean the rest is old.
@@ -220,12 +237,19 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 					const post = source.finishPost ? await source.finishPost(deps, found) : found;
 					const sent = await sendWithRetry(deps, post, post.text);
 					if (sent.status === 401) throw new SyncStop('token', 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
-					if (!sent.ok) throw new SyncStop('error', sent.error || `Lazy Reader answered ${sent.status ?? 'nothing'}`);
+					if (sent.status === 429) throw new SyncStop('rate-limited', sent.error || 'Lazy Reader asked us to slow down. Try again later.');
+					if (!sent.ok) {
+						// Refused for this post (not a token, a rate limit, a 5xx or no answer): count it. One bad post
+						// stops the run MAX_ATTEMPTS times and is skipped after that.
+						if (!isTransientSend(sent)) state.failed[post.id] = (state.failed[post.id] ?? 0) + 1;
+						throw new SyncStop('error', sent.error || `Lazy Reader answered ${sent.status ?? 'nothing'}`);
+					}
+					delete state.failed[post.id];
 					out.sent++;
 					taken++;
 					sentNow.add(post.id);
 					state.knownIds.push(post.id);
-					(state.unfinished ??= []).push(post.id);
+					(state.unfinished ??= []).push({ id: post.id, list: list.key, mode: firstRun ? 'first' : 'sync' });
 					looked++;
 					// The limit is for a first run and for Load older. A later sync sends every
 					// new post it finds: stopping early would leave a gap no run reads again.
@@ -277,8 +301,8 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 		state.lastSuccess = deps.now();
 		state.lastError = null;
 		state.signedOut = false;
-		// A finished run: what it sent is known for good.
-		delete state.unfinished;
+		// A finished sync: what it sent is known for good. Load older reads other pages and leaves the list as it was.
+		if (kind === 'sync') delete state.unfinished;
 	} catch (e) {
 		const stop = asStop(e);
 		out.stopped = stop.reason;

@@ -136,8 +136,8 @@ describe('runListSync', () => {
 		const b = makeDeps({ route: () => undefined, store: a.store });
 		await runListSync(b.deps, source([failingOn(listOf('saved', all), 3)]), 'sync');
 		expect(b.sent.map((s) => s.id)).toEqual(all.slice(10, 20));
-		// The newest-page pass carried the first read on through page 2 and owes page 3 now (as a sync).
-		expect(a.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '20', mode: 'sync', fails: 1 }]);
+		// The newest-page pass stops at the first read's posts (they count as known); the owed first read sent page 2 and owes page 3.
+		expect(a.store.data[KEY].cursors.saved.resumes).toEqual([{ cursor: '20', mode: 'first', fails: 1 }]);
 		const c = makeDeps({ route: () => undefined, store: a.store });
 		const r3 = await runListSync(c.deps, source([listOf('saved', all)]), 'sync');
 		expect(c.sent.map((s) => s.id)).toEqual(all.slice(20));
@@ -162,7 +162,8 @@ describe('runListSync', () => {
 		const r1 = await runListSync(first.deps, source([listOf('saved', all, 20)]), 'sync');
 		expect(r1.stopped).toBe('error');
 		expect(r1.sent).toBe(5);
-		expect(first.store.data[KEY].unfinished).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
+		// Sent by a sync pass of the list 'saved'.
+		expect(first.store.data[KEY].unfinished).toEqual(['n0', 'n1', 'n2', 'n3', 'n4'].map((id) => ({ id, list: 'saved', mode: 'sync' })));
 
 		const second = makeDeps({ route: () => undefined, store: first.store });
 		const r2 = await runListSync(second.deps, source([listOf('saved', all, 20)]), 'sync');
@@ -198,6 +199,83 @@ describe('runListSync', () => {
 		expect(r2.stopped).toBeNull();
 		expect(second.sent.map((s) => s.id)).toEqual(['d', 'e']);
 		expect(second.store.data[KEY].unfinished).toBeUndefined();
+	});
+
+	// A list that answers 429 on its first page (the network slows us down).
+	const slowDown = (key: string): SyncList => ({ key, async fetchPage() { throw new SyncStop('rate-limited', 'slow down'); } });
+
+	it('Lathe 1b: first 100 sent, then another list is rate limited: the next sync does not import the rest of a long list', async () => {
+		const all = ids(300);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([listOf('saved', all, 25), slowDown('other')]), 'sync');
+		expect(r1.stopped).toBe('rate-limited');
+		expect(r1.sent).toBe(LIST_FIRST_RUN_POSTS);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		const lst = listOf('saved', all, 25);
+		const r2 = await runListSync(second.deps, source([lst, listOf('other', ['z0'])]), 'sync');
+		expect(r2.stopped).toBeNull();
+		// Only the other list's post: the first three of 'saved' were sent by the first pass of the same list, so they count as known.
+		expect(second.sent.map((s) => s.id)).toEqual(['z0']);
+		expect(lst.cursors).toEqual([null]);
+		expect(second.store.data[KEY].unfinished).toBeUndefined();
+	});
+
+	it('Lathe 1b: a first run that fails after 60 posts is finished by the next run up to 100 in all, no duplicates', async () => {
+		const all = ids(300);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const r1 = await runListSync(first.deps, source([failingOn(listOf('saved', all, 20), 4)]), 'sync');
+		expect(r1.stopped).toBe('error');
+		expect(r1.sent).toBe(60);
+		const second = makeDeps({ route: () => undefined, store: first.store });
+		await runListSync(second.deps, source([listOf('saved', all, 20)]), 'sync');
+		const arrived = [...first.sent, ...second.sent].map((s) => s.id);
+		expect(arrived).toEqual(all.slice(0, 100));
+		expect(new Set(arrived).size).toBe(arrived.length);
+	});
+
+	it('Lathe 2b: Load older does not clear what an unfinished sync sent', async () => {
+		const all = ids(130);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(first.deps, source([listOf('saved', all, 20)]), 'sync');
+		const entries = [{ id: 'x1', list: 'saved', mode: 'sync' }];
+		first.store.data[KEY].unfinished = entries;
+		const older = makeDeps({ route: () => undefined, store: first.store });
+		const r = await runListSync(older.deps, source([listOf('saved', all, 20)]), 'older');
+		expect(r.stopped).toBeNull();
+		// Still there (Load older's own sends are added to it), not cleared.
+		expect(older.store.data[KEY].unfinished).toEqual(expect.arrayContaining(entries));
+	});
+
+	it('Lathe 3: a post Lazy Reader refuses is counted and given up after 3 tries; later posts still arrive', async () => {
+		const all = ids(5);
+		const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+		const seen: string[] = [];
+		let base = makeDeps({ route: () => undefined, store, sends: [{ ok: true }, bad] });
+		for (let run = 1; run <= 3; run++) {
+			if (run > 1) base = makeDeps({ route: () => undefined, store: base.store, sends: [bad] });
+			const r = await runListSync(base.deps, source([listOf('saved', [...all, 'old'])]), 'sync');
+			expect(r.stopped).toBe('error');
+			expect(base.store.data[KEY].failed.p1).toBe(run);
+			seen.push(...base.sent.map((s) => s.id));
+		}
+		// Given up: the fourth run skips p1 and sends the rest.
+		const last = makeDeps({ route: () => undefined, store: base.store });
+		const r4 = await runListSync(last.deps, source([listOf('saved', [...all, 'old'])]), 'sync');
+		expect(r4.stopped).toBeNull();
+		expect(last.sent.map((s) => s.id)).toEqual(['p2', 'p3', 'p4']);
+	});
+
+	it('Lathe 3: a 401, a 429 or a 5xx is not counted against the post', async () => {
+		for (const refused of [{ ok: false, status: 429 }, { ok: false, status: 503 }, { ok: false }]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [refused, refused, refused] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({});
+		}
+		const t = makeDeps({ route: () => undefined, store: enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } }), sends: [{ ok: false, status: 401 }] });
+		const r = await runListSync(t.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+		expect(r.stopped).toBe('token');
+		expect(t.store.data[KEY].failed).toEqual({});
 	});
 
 	it('Lathe 2: a dead owed page is dropped after 3 runs, and the other lists run every time', async () => {

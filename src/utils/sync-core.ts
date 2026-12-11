@@ -26,6 +26,13 @@ export interface ListResume {
 	fails?: number;
 }
 
+/** A post sent by a run that did not finish: which list sent it and under which rules. */
+export interface UnfinishedSend {
+	id: string;
+	list: string;
+	mode: 'first' | 'sync';
+}
+
 export interface SyncStore {
 	get(key: string): Promise<any>;
 	set(key: string, value: any): Promise<void>;
@@ -55,10 +62,13 @@ export interface SyncState {
 	lists?: Record<string, { seen: number; exhausted: boolean; stalls?: number }>;
 	// READ-581: one cursor per list for the networks run by sync-list.ts.
 	cursors?: Record<string, ListCursor>;
-	// READ-581: ids sent since the last run that finished. A run that failed part-way leaves them
-	// here; the next run skips them without counting them as "already saved" toward its stop at 3
-	// known posts in a row, so the posts after them are still read. Cleared by a finished run.
-	unfinished?: string[];
+	// READ-581: posts sent since the last sync that finished, with the list and the rules ('first'
+	// or 'sync') that sent them. A run that failed part-way leaves them here. The next run skips a
+	// post sent by a 'sync' pass or by another list without counting it as "already saved" toward its
+	// stop at 3 known in a row, so the posts after it are still read. A post a 'first' pass of the
+	// same list sent does count: a first read is capped, and a sync that walked past it would
+	// import the whole list. Cleared by a finished sync (not by Load older).
+	unfinished?: UnfinishedSend[];
 	// READ-581: per-network switches (X: likes, threads).
 	options?: Record<string, boolean>;
 	// 'signed-out' is a state, not an error: the settings page words it softly.
