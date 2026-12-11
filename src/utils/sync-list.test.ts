@@ -265,6 +265,43 @@ describe('runListSync', () => {
 		expect(last.sent.map((s) => s.id)).toEqual(['p2', 'p3', 'p4']);
 	});
 
+	// A folder holds the newest posts of a 1,000-post list; the run is cut short by a third list. The next sync must not walk the whole list.
+	for (const [name, total, inFolder, size] of [['TikTok', 1000, 30, 35], ['X', 1000, 120, 40]] as const) {
+		it(`Lathe 1c (${name}): a folder holding the newest ${inFolder} posts, then the full list of ${total}: the next sync sends nothing from it`, async () => {
+			const everything = ids(total, 'p');
+			const folderIds = everything.slice(0, inFolder);
+			const mk = (extra: SyncList[]) => [listOf('folder:1', folderIds, size, { tags: ['AI'] }), listOf('all', everything, size), ...extra];
+			const first = makeDeps({ route: () => undefined, store: enabled() });
+			const r1 = await runListSync(first.deps, source(mk([slowDown('third')])), 'sync');
+			expect(r1.stopped).toBe('rate-limited');
+			// The folder's first read (up to 100), then 100 more from the full list; nothing twice.
+			expect(first.sent.length).toBe(Math.min(inFolder, LIST_FIRST_RUN_POSTS) + LIST_FIRST_RUN_POSTS);
+			expect(new Set(first.sent.map((s) => s.id)).size).toBe(first.sent.length);
+			const all2 = listOf('all', everything, size);
+			const second = makeDeps({ route: () => undefined, store: first.store });
+			const r2 = await runListSync(second.deps, source([listOf('folder:1', folderIds, size, { tags: ['AI'] }), all2, listOf('third', ['z0'])]), 'sync');
+			expect(r2.stopped).toBeNull();
+			expect(second.sent.map((s) => s.id)).toEqual(['z0']);
+			expect(all2.cursors).toEqual([null]);
+			expect(second.store.data[KEY].unfinished).toBeUndefined();
+		});
+	}
+
+	it('Lathe 3b: only 400, 413 and 422 count against a post', async () => {
+		for (const status of [404, 405, 409, 418]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [{ ok: false, status }] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({});
+		}
+		for (const status of [400, 413, 422]) {
+			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });
+			const d = makeDeps({ route: () => undefined, store, sends: [{ ok: false, status }] });
+			await runListSync(d.deps, source([listOf('saved', ['p0', 'old'])]), 'sync');
+			expect(d.store.data[KEY].failed).toEqual({ p0: 1 });
+		}
+	});
+
 	it('Lathe 3: a 401, a 429 or a 5xx is not counted against the post', async () => {
 		for (const refused of [{ ok: false, status: 429 }, { ok: false, status: 503 }, { ok: false }]) {
 			const store = enabled({ knownIds: ['old'], lastSuccess: 5, cursors: { saved: { older: null, exhausted: true, started: true } } });

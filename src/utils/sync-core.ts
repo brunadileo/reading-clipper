@@ -31,6 +31,9 @@ export interface UnfinishedSend {
 	id: string;
 	list: string;
 	mode: 'first' | 'sync';
+	// A first read of this list met the post, but another list sent it: it counts as known for the
+	// next sync of this list, and not toward the first read's limit.
+	seen?: boolean;
 }
 
 export interface SyncStore {

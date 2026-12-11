@@ -3,7 +3,7 @@
 // how to find its lists and how to read one page; the rules here (first run,
 // stop at known posts, Load older, send per page) are the same for all of them.
 // Pure TypeScript with injected storage, fetch and timers.
-import { isTransientSend, loadState, saveState, sendWithRetry, MAX_ATTEMPTS, MAX_KNOWN_IDS, type ListCursor, type ListResume, type SyncDeps, type SyncPost, type SyncService, type UnfinishedSend } from './sync-core';
+import { loadState, saveState, sendWithRetry, MAX_ATTEMPTS, MAX_KNOWN_IDS, type ListCursor, type ListResume, type SyncDeps, type SyncPost, type SyncService, type UnfinishedSend } from './sync-core';
 
 export const LIST_FIRST_RUN_POSTS = 100;
 export const LIST_PAGE_DELAY_MS = 2500;
@@ -123,9 +123,12 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 		carriedAll.add(entry.id);
 		if (entry.mode === 'first') {
 			carriedFirst.add(`${entry.list}\u0000${entry.id}`);
-			firstCarriedOf.set(entry.list, (firstCarriedOf.get(entry.list) ?? 0) + 1);
+			// A 'seen' entry is a post this list met but another list sent: it counts as known, not as sent by this read.
+			if (!entry.seen) firstCarriedOf.set(entry.list, (firstCarriedOf.get(entry.list) ?? 0) + 1);
 		}
 	}
+	// 'list\0id' of the posts this run already recorded for a list (sent by it, or seen and sent elsewhere).
+	const recordedNow = new Set<string>();
 	const sentNow = new Set<string>();
 	let firstFetch = true;
 	let firstSend = true;
@@ -215,6 +218,13 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 				let used = 0;
 				for (const found of page.posts) {
 					used++;
+					// A first read that meets a post another list sent (a folder holds the newest posts) must
+					// remember it: the next sync counts it as known and stops there instead of walking the whole list.
+					const ownKey = `${list.key}\u0000${found.id}`;
+					if (firstRun && (sentNow.has(found.id) || carriedAll.has(found.id)) && !carriedFirst.has(ownKey) && !recordedNow.has(ownKey)) {
+						recordedNow.add(ownKey);
+						(state.unfinished ??= []).push({ id: found.id, list: list.key, mode: 'first', seen: true });
+					}
 					if (sentNow.has(found.id)) continue;
 					// Sent by an earlier unfinished run: skipped without counting, except what a first pass of this
 					// same list sent, which a later sync counts as known (so it stops at 3 of them).
@@ -239,9 +249,9 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 					if (sent.status === 401) throw new SyncStop('token', 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
 					if (sent.status === 429) throw new SyncStop('rate-limited', sent.error || 'Lazy Reader asked us to slow down. Try again later.');
 					if (!sent.ok) {
-						// Refused for this post (not a token, a rate limit, a 5xx or no answer): count it. One bad post
-						// stops the run MAX_ATTEMPTS times and is skipped after that.
-						if (!isTransientSend(sent)) state.failed[post.id] = (state.failed[post.id] ?? 0) + 1;
+						// Lazy Reader refused this post itself (400, 413, 422; not a token, a rate limit, a 5xx, a 404/405
+						// from a wrong address or no answer): count it. One bad post stops the run MAX_ATTEMPTS times, then is skipped.
+						if (sent.status === 400 || sent.status === 413 || sent.status === 422) state.failed[post.id] = (state.failed[post.id] ?? 0) + 1;
 						throw new SyncStop('error', sent.error || `Lazy Reader answered ${sent.status ?? 'nothing'}`);
 					}
 					delete state.failed[post.id];
@@ -250,6 +260,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 					sentNow.add(post.id);
 					state.knownIds.push(post.id);
 					(state.unfinished ??= []).push({ id: post.id, list: list.key, mode: firstRun ? 'first' : 'sync' });
+					recordedNow.add(`${list.key}\u0000${post.id}`);
 					looked++;
 					// The limit is for a first run and for Load older. A later sync sends every
 					// new post it finds: stopping early would leave a gap no run reads again.
