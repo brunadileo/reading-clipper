@@ -890,6 +890,9 @@
 	"readingSignIn": {
 		"message": "Sign in with Lazy Reader"
 	},
+	"readingSignInApp": {
+		"message": "Sign in to the Lazy Reader app, then save again."
+	},
 	"readingToken": {
 		"message": "Token"
 	},
@@ -1148,6 +1151,9 @@
 	},
 	"openLazyReader": {
 		"message": "Open Lazy Reader"
+	},
+	"openTheApp": {
+		"message": "Open the app"
 	},
 	"popupConnected": {
 		"message": "Connected"
