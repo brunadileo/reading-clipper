@@ -1,21 +1,15 @@
 {
 	"manifest_version": 3,
-	"name": "Lazy Reader Clipper",
-	"homepage_url": "https://reader.lazyailabs.com",
+	"name": "Lazy Reader",
+	"homepage_url": "https://lazyreader.app",
 	"version": "1.16.0",
-	"description": "Save the page you're on into Lazy Reader, full article text included. Reads the page in your own logged-in browser, so pages Lazy Reader can't fetch on its own still arrive with their text.",
+	"description": "Save the page you're on to Lazy Reader, full text included.",
 	"permissions": [
 		"activeTab",
-		"clipboardWrite",
 		"contextMenus",
 		"nativeMessaging",
 		"storage",
 		"scripting"
-	],
-	"host_permissions": [
-		"<all_urls>",
-		"http://*/*",
-		"https://*/*"
 	],
 	"action": {
 		"default_popup": "popup.html",
@@ -26,9 +20,6 @@
 			"128": "icons/icon128.png"
 		}
 	},
-	"options_ui": {
-		"page": "settings.html"
-	},
 	"icons": {
 		"16": "icons/icon16.png",
 		"32": "icons/icon32.png",
@@ -38,17 +29,10 @@
 	"background": {
 		"service_worker": "background.js"
 	},
-	"content_scripts": [
-		{
-			"matches": ["http://*/*", "https://*/*"],
-			"js": ["content-loader.js"]
-		}
-	],
 	"web_accessible_resources": [
 		{
-			"resources": ["reader.css", "reader-script.js", "browser-polyfill.min.js", "style.css", "side-panel.html", "flatten-shadow-dom.js", "highlighter.css"],
-			"extension_ids": ["*"],
-			"matches": [ "*://*/*" ]
+			"resources": ["flatten-shadow-dom.js"],
+			"matches": ["*://*/*"]
 		}
 	],
 	"content_security_policy": {
@@ -60,28 +44,14 @@
 				"default": "Ctrl+Shift+O",
 				"mac": "Command+Shift+O"
 			},
-			"description": "Open Lazy Reader Clipper"
+			"description": "Save this page to Lazy Reader"
 		},
 		"quick_clip": {
 			"suggested_key": {
 				"default": "Alt+Shift+O",
 				"mac": "Alt+Shift+O"
 			},
-			"description": "Quick clip"
-		},
-		"toggle_highlighter": {
-			"suggested_key": {
-				"default": "Alt+Shift+H",
-				"mac": "Alt+Shift+H"
-			},
-			"description": "Toggle highlighter mode"
-		},
-		"toggle_reader": {
-			"suggested_key": {
-				"default": "Alt+Shift+R",
-				"mac": "Alt+Shift+R"
-			},
-			"description": "Toggle reading view"
+			"description": "Save this page without opening the form"
 		}
 	}
 }

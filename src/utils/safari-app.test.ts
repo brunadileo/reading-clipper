@@ -1,0 +1,55 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { appConnected, captureThroughApp, IS_SAFARI_APP } from './safari-app';
+
+const body = { url: 'https://example.com/a', title: 'A', site_name: 'Example', text: '# A', note: 'mine', via: 'chrome-clipper' as const };
+
+describe('captureThroughApp (READ-383)', () => {
+	it('hands the page to the app and gives its answer back', async () => {
+		const answer = { ok: true, status: 200, data: { id: '1', readUrl: 'https://lazyreader.app/item/1' } };
+		const send = vi.fn(async () => answer);
+		expect(await captureThroughApp(body, send)).toEqual(answer);
+		expect(send).toHaveBeenCalledWith({ type: 'save', url: body.url, title: 'A', siteName: 'Example', text: '# A', note: 'mine' });
+	});
+	it('leaves out an empty text and note, so the server reads the page itself', async () => {
+		const send = vi.fn(async (_message: Record<string, unknown>) => ({ ok: true }));
+		await captureThroughApp({ url: body.url, title: 'A', site_name: '' }, send);
+		expect(send.mock.calls[0][0]).toEqual({ type: 'save', url: body.url, title: 'A', siteName: '' });
+	});
+	it('passes not-connected on', async () => {
+		const answer = { ok: false, status: 401, error: 'not-connected' };
+		expect(await captureThroughApp(body, async () => answer)).toEqual(answer);
+	});
+	it.each([undefined, null, {}, { echo: 1 }])('treats %j as no answer', async (reply) => {
+		expect((await captureThroughApp(body, async () => reply)).ok).toBe(false);
+	});
+	it('never throws', async () => {
+		expect(await captureThroughApp(body, async () => { throw new Error('gone'); })).toEqual({ ok: false, error: 'gone' });
+	});
+});
+
+describe('appConnected (READ-383)', () => {
+	it.each([true, false])('says %s', async (connected) => {
+		expect(await appConnected(async () => ({ connected }))).toBe(connected);
+	});
+	it('throws without an answer', async () => {
+		await expect(appConnected(async () => undefined)).rejects.toThrow();
+	});
+});
+
+describe('the Safari build (READ-383)', () => {
+	const manifest = JSON.parse(readFileSync(new URL('../manifest.safari.json', import.meta.url), 'utf8'));
+
+	it('is off in tests and the other builds', () => {
+		expect(IS_SAFARI_APP).toBe(false);
+	});
+	it('can talk to the app and reads a page only when the user opens it there', () => {
+		expect(manifest.permissions).toContain('nativeMessaging');
+		expect(manifest.permissions).toContain('activeTab');
+		expect(manifest.host_permissions).toBeUndefined();
+		expect(manifest.content_scripts).toBeUndefined();
+	});
+	it('has no settings page, so there is no second sign-in', () => {
+		expect(manifest.options_ui).toBeUndefined();
+	});
+});
