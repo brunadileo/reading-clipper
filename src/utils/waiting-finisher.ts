@@ -76,6 +76,12 @@ export interface FetchedPage {
 	finalUrl: string;
 }
 
+export interface PageText {
+	text: string;
+	title: string;
+	pageHtml?: string;
+}
+
 export interface FinisherDeps {
 	store: SyncStore;
 	api: WaitingApi;
@@ -87,9 +93,10 @@ export interface FinisherDeps {
 	fetchPage: (url: string) => Promise<FetchedPage>;
 	// HTML to article text (Defuddle in the offscreen document).
 	// READ-249: also returns the page title Defuddle read.
-	extractHtml: (html: string, url: string) => Promise<{ text: string; title: string }>;
+	// READ-600: and the cleaned page HTML, sent beside the text ('' or absent when there is none to send).
+	extractHtml: (html: string, url: string) => Promise<PageText>;
 	// Fallback B (minimized window). Returns text and the tab's title, or null when it could not open the page.
-	openForExtraction?: (url: string) => Promise<{ text: string; title: string } | null>;
+	openForExtraction?: (url: string) => Promise<PageText | null>;
 	// READ-38: reads a YouTube video's transcript in the browser (no window, no tab).
 	// Omitted: needs_transcript items are left for the phone.
 	readTranscript?: (videoId: string) => Promise<TranscriptRead>;
@@ -174,10 +181,11 @@ export function cleanTitle(title: string | undefined | null, url: string): strin
 	return t.slice(0, MAX_TITLE_CHARS).trim();
 }
 
-/** Text and title for one item: worker fetch first, minimized window only when that fails the check. */
-async function gatherText(deps: FinisherDeps, url: string): Promise<{ text: string; title: string }> {
+/** Text, title and page HTML for one item: worker fetch first, minimized window only when that fails the check. */
+async function gatherText(deps: FinisherDeps, url: string): Promise<PageText> {
 	let fetched = '';
 	let fetchedTitle = '';
+	let fetchedHtml = '';
 	let stop = false;
 	try {
 		const page = await deps.fetchPage(url);
@@ -188,14 +196,15 @@ async function gatherText(deps: FinisherDeps, url: string): Promise<{ text: stri
 			const x = await deps.extractHtml(page.html, page.finalUrl || url);
 			fetched = x.text.trim();
 			fetchedTitle = x.title;
+			fetchedHtml = x.pageHtml ?? '';
 		}
 	} catch {
 		fetched = '';
 		fetchedTitle = '';
 	}
 	if (stop) return { text: '', title: '' };
-	if (checkFullText(fetched).ok || !deps.openForExtraction) return { text: fetched, title: cleanTitle(fetchedTitle, url) };
-	let opened: { text: string; title: string } | null = null;
+	if (checkFullText(fetched).ok || !deps.openForExtraction) return { text: fetched, title: cleanTitle(fetchedTitle, url), pageHtml: fetchedHtml };
+	let opened: PageText | null = null;
 	try {
 		opened = await deps.openForExtraction(url);
 	} catch {
@@ -206,7 +215,9 @@ async function gatherText(deps: FinisherDeps, url: string): Promise<{ text: stri
 	const text = pickBestText(fetched, openedText);
 	// Title from the path whose text won; the other path's title when that one has none.
 	const [first, second] = text === fetched ? [fetchedTitle, openedTitle] : [openedTitle, fetchedTitle];
-	return { text, title: cleanTitle(first, url) || cleanTitle(second, url) };
+	// The HTML is always the page the text came from: the other path's page may be the wall.
+	const pageHtml = text === fetched ? fetchedHtml : opened?.pageHtml ?? '';
+	return { text, title: cleanTitle(first, url) || cleanTitle(second, url), pageHtml };
 }
 
 /**
@@ -378,7 +389,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				continue;
 			}
 
-			const { text, title } = await gatherText(deps, item.url);
+			const { text, title, pageHtml } = await gatherText(deps, item.url);
 			if (!text || countWords(text) === 0) {
 				state.attempts[item.id] = (state.attempts[item.id] ?? 0) + 1;
 				if (state.attempts[item.id] >= MAX_ITEM_ATTEMPTS) {
@@ -392,7 +403,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				continue;
 			}
 			// The server judges teaser or whole; a teaser comes back as members_only.
-			await settle(item.id, await deps.api.provideText(item.id, fitReadingText(text), title));
+			await settle(item.id, await deps.api.provideText(item.id, fitReadingText(text), title, undefined, pageHtml || undefined));
 			await saveFinishState(deps.store, state);
 		}
 		state.lastError = null;

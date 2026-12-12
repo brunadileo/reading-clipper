@@ -15,15 +15,22 @@ export type NativeSend = (message: Record<string, unknown>) => Promise<unknown>;
 
 /** Saves through the app. 401 means nobody is signed in to the app, or the server turned its token away. */
 export async function captureThroughApp(body: ReadingCaptureBody, send: NativeSend): Promise<ReadingSendResult> {
+	const message = {
+		type: 'save',
+		url: body.url,
+		title: body.title,
+		siteName: body.site_name,
+		...(body.text ? { text: body.text } : {}),
+		...(body.note ? { note: body.note } : {}),
+		// READ-600: an app from before it ignores both.
+		...(body.text_part ? { textPart: true } : {}),
+	};
 	try {
-		const reply = await send({
-			type: 'save',
-			url: body.url,
-			title: body.title,
-			siteName: body.site_name,
-			...(body.text ? { text: body.text } : {}),
-			...(body.note ? { note: body.note } : {}),
-		}) as ReadingSendResult | undefined | null;
+		// READ-600: the page HTML can be large. Safari does not say how big a message to the app may be, so one that is
+		// refused goes again without it: the save matters more than its original.
+		const reply = await (body.html
+			? send({ ...message, html: body.html }).catch(() => send(message))
+			: send(message)) as ReadingSendResult | undefined | null;
 		if (!reply || typeof reply.ok !== 'boolean') return { ok: false, error: 'The Lazy Reader app did not answer' };
 		return reply;
 	} catch (error) {

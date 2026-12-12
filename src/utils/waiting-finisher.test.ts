@@ -25,6 +25,9 @@ function setup(opts: {
 	// READ-249: the title Defuddle reads from the fetched page, and the window tab's title.
 	pageTitle?: string;
 	fallbackTitle?: string;
+	// READ-600: the cleaned HTML of the fetched page and of the window's page.
+	pageHtml?: string;
+	windowHtml?: string;
 	fallback?: (url: string) => string | null;
 	provide?: (id: string, text?: string) => ProvideResult;
 	list?: { ok: boolean; status?: number };
@@ -40,11 +43,11 @@ function setup(opts: {
 	const store = memoryStore(opts.state ? { [FINISH_KEY]: { ...emptyFinishState(), ...opts.state } } : {});
 	const fetched: string[] = [];
 	const opened: string[] = [];
-	const provided: Array<{ id: string; text?: string; title?: string; publisher?: string; outcome?: string }> = [];
+	const provided: Array<{ id: string; text?: string; title?: string; publisher?: string; html?: string; outcome?: string }> = [];
 	let t = 10_000_000;
 	const api: WaitingApi = {
 		list: async () => ({ ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: opts.items ?? [] }),
-		provideText: async (id, text, title, publisher) => { provided.push({ id, text, title: title || undefined, ...(publisher ? { publisher } : {}) }); return opts.provide?.(id, text) ?? { ok: true, status: 200 }; },
+		provideText: async (id, text, title, publisher, html) => { provided.push({ id, text, title: title || undefined, ...(publisher ? { publisher } : {}), ...(html ? { html } : {}) }); return opts.provide?.(id, text) ?? { ok: true, status: 200 }; },
 		markUnreadable: async (id) => { provided.push({ id, outcome: 'unreadable' }); return opts.provide?.(id) ?? { ok: true, status: 200 }; },
 		provideFeedText: async (id, text) => { feedSent.push({ id, text }); return opts.feedSend?.(id, text) ?? { ok: true, status: 200 }; },
 	};
@@ -66,11 +69,11 @@ function setup(opts: {
 			if (r instanceof Error) throw r;
 			return { finalUrl: url, ...r };
 		},
-		extractHtml: async (html) => ({ text: opts.extract ? opts.extract(html) : html, title: opts.pageTitle ?? '' }),
+		extractHtml: async (html) => ({ text: opts.extract ? opts.extract(html) : html, title: opts.pageTitle ?? '', ...(opts.pageHtml ? { pageHtml: opts.pageHtml } : {}) }),
 		openForExtraction: opts.noFallback ? undefined : async (url) => {
 			opened.push(url);
 			const text = opts.fallback ? opts.fallback(url) : null;
-			return text === null ? null : { text, title: opts.fallbackTitle ?? '' };
+			return text === null ? null : { text, title: opts.fallbackTitle ?? '', ...(opts.windowHtml ? { pageHtml: opts.windowHtml } : {}) };
 		},
 		readFeedInWindow: opts.noFeedWindow ? undefined : async (url) => {
 			feedWindowCalls.push(url);
@@ -275,6 +278,30 @@ describe('runFinisher', () => {
 		await runFinisher(blocked.deps, 'now');
 		expect(blocked.opened.length).toBe(1);
 		expect(blocked.provided[0].text).toBe(full(700));
+	});
+	it('sends the HTML of the page the text came from (READ-600)', async () => {
+		const ok = setup({ items: [item(1)], pages: () => ({ status: 200, html: full() }), pageHtml: '<fetched>', windowHtml: '<window>' });
+		await runFinisher(ok.deps, 'now');
+		expect(ok.provided[0].html).toBe('<fetched>');
+
+		const teaser = setup({
+			items: [item(1)],
+			pages: () => ({ status: 200, html: full(120) + ' Subscribe to continue reading this story' }),
+			fallback: () => full(900), pageHtml: '<wall>', windowHtml: '<window>',
+		});
+		await runFinisher(teaser.deps, 'now');
+		expect(teaser.provided[0].text).toBe(full(900));
+		expect(teaser.provided[0].html).toBe('<window>');
+
+		const none = setup({ items: [item(1)], pages: () => ({ status: 200, html: full() }) });
+		await runFinisher(none.deps, 'now');
+		expect('html' in none.provided[0]).toBe(false);
+	});
+	it('a transcript goes without HTML (READ-600)', async () => {
+		const { deps, provided } = setup({ items: [video(1)], transcript: () => ({ text: full(), blocked: false } as TranscriptRead), pageHtml: '<x>' });
+		await runFinisher(deps, 'now');
+		expect(provided[0].text).toBeTruthy();
+		expect('html' in provided[0]).toBe(false);
 	});
 	it('does not open a window for a 404', async () => {
 		const { deps, opened, store } = setup({ items: [item(1)], pages: () => ({ status: 404, html: '' }), fallback: () => full() });

@@ -62,6 +62,8 @@ interface ContentResponse {
 	wordCount: number;
 	language: string;
 	metaTags: { name?: string | null; property?: string | null; content: string | null }[];
+	// READ-600: the cleaned page HTML, only on a scroll-to-load read.
+	pageHtml?: string;
 }
 
 async function sendExtractRequest(tabId: number, scrollToLoad = false): Promise<ContentResponse> {

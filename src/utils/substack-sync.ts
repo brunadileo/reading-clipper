@@ -12,6 +12,7 @@ import {
 	MAX_ATTEMPTS, countWords, htmlToText, jitter, loadState, looksLikeLoginPage, saveState, sendWithRetry,
 	type SyncDeps, type SyncPost, type SyncState,
 } from './sync-core';
+import { postPageHtml } from './page-html';
 
 export const SUBSTACK_LIST_URL = 'https://substack.com/api/v1/reader/saved';
 export const PAGE_SIZE = 20;
@@ -95,8 +96,10 @@ export function postApiUrl(canonicalUrl: string): string | null {
 /**
  * Fetch one post's text with the user's session. Returns text, or null for a
  * failure that counts toward the retry limit (short text, login page).
+ * READ-600: and the post as a page for the save's original. A free preview sends
+ * no HTML: it is not the post, and the server would take its read of it for one.
  */
-export async function fetchPostText(deps: SyncDeps, post: SyncPost): Promise<string | null> {
+export async function fetchPostText(deps: SyncDeps, post: SyncPost): Promise<{ text: string; html?: string } | null> {
 	const api = postApiUrl(post.url);
 	if (!api) return null;
 	const res = await deps.fetchFn(api, { credentials: 'include', headers: { Accept: 'application/json' } });
@@ -111,7 +114,8 @@ export async function fetchPostText(deps: SyncDeps, post: SyncPost): Promise<str
 	const html = typeof body?.body_html === 'string' ? body.body_html : '';
 	const text = htmlToText(html);
 	if (countWords(text) < MIN_WORDS || looksLikeLoginPage(text)) return null;
-	return isPreview(body, text) ? text + PREVIEW_NOTE : text;
+	if (isPreview(body, text)) return { text: text + PREVIEW_NOTE };
+	return { text, html: postPageHtml(post.title, html) || undefined };
 }
 
 export const PREVIEW_NOTE =
@@ -192,8 +196,8 @@ export async function runSubstackSync(deps: SyncDeps, kind: SubstackRunKind): Pr
 		for (const post of batch) {
 			if (!first) await deps.sleep(jitter(deps, 2000, 4000));
 			first = false;
-			const text = await fetchPostText(deps, post);
-			if (text === null) {
+			const read = await fetchPostText(deps, post);
+			if (read === null) {
 				state.failed[post.id] = (state.failed[post.id] ?? 0) + 1;
 				result.failed++;
 				consecutive++;
@@ -201,7 +205,7 @@ export async function runSubstackSync(deps: SyncDeps, kind: SubstackRunKind): Pr
 				await saveState(deps.store, 'substack', state);
 				continue;
 			}
-			const sent = await sendWithRetry(deps, post, text);
+			const sent = await sendWithRetry(deps, post, read.text, read.html);
 			if (sent.status === 401) throw new StopRun('token', 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
 			if (sent.status === 429 || (sent.status ?? 0) >= 500 || (!sent.ok && sent.status === undefined)) {
 				throw new StopRun('error', sent.error || 'Lazy Reader could not be reached. Next run retries.');

@@ -7,6 +7,7 @@ import { extractContentBySelector as extractContentBySelectorShared } from './ut
 import Defuddle from 'defuddle';
 import { createMarkdownContent } from 'defuddle/full';
 import { flattenShadowDom } from './utils/flatten-shadow-dom';
+import { cleanPageHtml } from './utils/page-html';
 import { serializeChildren } from './utils/dom-utils';
 import { saveFile } from './utils/file-utils';
 import { debugLog } from './utils/debug';
@@ -112,6 +113,18 @@ declare global {
 		wordCount: number;
 		language: string;
 		metaTags: { name?: string | null; property?: string | null; content: string | null }[];
+		// READ-600: the cleaned page for the save's original; only on a read that saves (scrollToLoad).
+		pageHtml?: string;
+	}
+
+	// READ-600: a page that cannot be copied is saved without its HTML.
+	function pageHtmlOf(doc: Document): string {
+		try {
+			return cleanPageHtml(doc);
+		} catch (error) {
+			console.warn('[Lazy Reader Clipper] page HTML not read:', error);
+			return '';
+		}
 	}
 
 	let initializationPromise: Promise<void> = Promise.resolve();
@@ -370,7 +383,8 @@ declare global {
 					site: defuddled.site,
 					title: defuddled.title,
 					wordCount: defuddled.wordCount,
-					metaTags: defuddled.metaTags || []
+					metaTags: defuddled.metaTags || [],
+					...(request.scrollToLoad ? { pageHtml: pageHtmlOf(document) } : {})
 				};
 				if (defuddled.title) {
 					highlighter.setPageTitle(defuddled.title);

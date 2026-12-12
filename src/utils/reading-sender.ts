@@ -3,6 +3,7 @@
 // request has to run from the background worker (see background.ts), not
 // from this popup/content-script context.
 import browser from './browser-polyfill';
+import { MAX_PAGE_HTML_CHARS } from './page-html';
 
 export interface ReadingCaptureBody {
 	url: string;
@@ -21,6 +22,11 @@ export interface ReadingCaptureBody {
 	// READ-581: folder or collection names of a synced save (an X bookmark folder,
 	// an Instagram or TikTok collection). The server keeps at most 5.
 	tags?: string[];
+	// READ-600: the page's cleaned HTML (page-html.ts). The server keeps it as the save's original. Left out when
+	// empty or over the cap.
+	html?: string;
+	// READ-600: true when the reader cut or edited the text, which the server then keeps as it is.
+	text_part?: true;
 }
 
 // READ-581 adds the five social networks.
@@ -41,6 +47,8 @@ export interface BuildReadingCaptureBodyParams {
 	via?: ReadingVia;
 	note?: string;
 	tags?: string[];
+	html?: string;
+	textPart?: boolean;
 }
 
 export const MAX_READING_NOTE_CHARS = 10000;
@@ -113,7 +121,9 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 	// page itself instead of storing an empty article.
 	if (text.length > 0) {
 		body.text = fitReadingText(text);
+		if (params.textPart) body.text_part = true;
 	}
+	if (params.html && params.html.length <= MAX_PAGE_HTML_CHARS) body.html = params.html;
 
 	return body;
 }

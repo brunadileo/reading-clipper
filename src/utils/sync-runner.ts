@@ -51,13 +51,14 @@ function makeDeps(service: SyncService): SyncDeps {
 		fetchFn: (input, init) => fetch(input, init),
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
-		send: async (post, text) => {
+		send: async (post, text, html) => {
 			const settings = await loadReadingSettings();
 			const body = buildReadingCaptureBody({
 				url: post.url,
 				title: post.title,
 				siteName: post.siteName,
 				text: text ?? '',
+				html,
 				// source stays for a server that predates `via`. YouTube has no `via`
 				// value yet: the server shows it as a token save (plan choice 5).
 				source: service,

@@ -166,6 +166,24 @@ describe('runSubstackSync', () => {
 		expect(sleeps).toContain(3000);
 	});
 
+	it('sends the post as a page beside the text, on a retry too (READ-600)', async () => {
+		const { deps, sent } = makeDeps({ route: pagedRoute(1), store: enabled(), sends: [{ ok: false, status: 520 }, { ok: true, status: 200 }] });
+		await runSubstackSync(deps, 'manual');
+		expect(sent).toHaveLength(2);
+		for (const s of sent) {
+			expect(s.text).toContain('word');
+			expect(s.html).toContain('<h1>T0</h1><p>word ');
+		}
+	});
+
+	it('a free preview of a paid post goes without HTML (READ-600)', async () => {
+		const route = pagedRoute(1, { body: () => ({ json: { body_html: longHtml(), audience: 'only_paid', wordcount: 2000 } }) });
+		const { deps, sent } = makeDeps({ route, store: enabled() });
+		await runSubstackSync(deps, 'manual');
+		expect(sent[0].text).toContain('free preview');
+		expect('html' in sent[0]).toBe(false);
+	});
+
 	it('requests credentials from the browser and never reads a cookie', async () => {
 		const inits: any[] = [];
 		const route: Route = (url, init) => { inits.push(init); return pagedRoute(1)(url, init); };

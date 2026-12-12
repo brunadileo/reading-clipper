@@ -20,11 +20,11 @@ const OPEN_WINDOW_KEY = 'medium:openWindowId';
 const c = () => chrome as any;
 const session = () => c().storage?.session;
 
-async function extractHtml(html: string, url: string): Promise<string> {
+async function extractHtml(html: string, url: string): Promise<{ text: string; pageHtml: string }> {
 	await ensureOffscreen(OFFSCREEN_HOLDER);
 	const res: any = await withTimeout(c().runtime.sendMessage({ target: 'offscreen', action: 'extractHtml', html, url }), EXTRACT_CAP_MS, 'Offscreen extraction');
 	if (!res?.ok) throw new Error(res?.error || 'Offscreen extraction failed');
-	return String(res.text || '');
+	return { text: String(res.text || ''), pageHtml: String(res.pageHtml || '') };
 }
 
 async function closeWindow(windowId: number): Promise<void> {

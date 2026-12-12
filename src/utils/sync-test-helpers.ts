@@ -31,7 +31,7 @@ export function fakeFetch(route: Route): typeof fetch & { calls: string[] } {
 
 export function makeDeps(over: Partial<SyncDeps> & { route: Route; sends?: SendResult[] }) {
 	const store = (over.store as any) ?? memoryStore();
-	const sent: Array<{ id: string; url: string; text?: string }> = [];
+	const sent: Array<{ id: string; url: string; text?: string; html?: string }> = [];
 	const sleeps: number[] = [];
 	let t = 1_000_000;
 	const fetchFn = fakeFetch(over.route);
@@ -42,8 +42,8 @@ export function makeDeps(over: Partial<SyncDeps> & { route: Route; sends?: SendR
 		sleep: async (ms) => { sleeps.push(ms); t += ms; },
 		now: () => (t += 1000),
 		random: () => 0,
-		send: async (post, text) => {
-			sent.push({ id: post.id, url: post.url, text });
+		send: async (post, text, html) => {
+			sent.push({ id: post.id, url: post.url, text, ...(html ? { html } : {}) });
 			return queue.shift() ?? { ok: true, status: 200 };
 		},
 		...(over as any),

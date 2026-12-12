@@ -3,13 +3,16 @@
 // do in a page (content.ts). No window, no tab, nothing on screen.
 import Defuddle from 'defuddle/full';
 import { createMarkdownContent } from 'defuddle/full';
+import { cleanPageHtml } from './utils/page-html';
 
 type Msg =
 	| { target: 'offscreen'; action: 'extractHtml'; html: string; url: string }
 	| { target: 'offscreen'; action: 'contentToMarkdown'; html: string; url: string };
 
-function extractHtml(html: string, url: string): { title: string; text: string } {
+function extractHtml(html: string, url: string): { title: string; text: string; pageHtml: string } {
 	const doc = new DOMParser().parseFromString(html, 'text/html');
+	// READ-600: before Defuddle and the base below change the document.
+	const pageHtml = cleanPageHtml(doc);
 	// Relative links need a base; the parsed document has none.
 	if (!doc.querySelector('base')) {
 		const base = doc.createElement('base');
@@ -17,7 +20,7 @@ function extractHtml(html: string, url: string): { title: string; text: string }
 		doc.head.prepend(base);
 	}
 	const defuddled = new Defuddle(doc, { url }).parse();
-	return { title: defuddled.title || '', text: createMarkdownContent(defuddled.content, url) };
+	return { title: defuddled.title || '', text: createMarkdownContent(defuddled.content, url), pageHtml };
 }
 
 chrome.runtime.onMessage.addListener((request: Msg, _sender, sendResponse) => {

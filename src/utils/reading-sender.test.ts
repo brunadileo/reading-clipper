@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { MAX_PAGE_HTML_CHARS } from './page-html';
 import { buildReadingCaptureBody, captureWithToken, postCapture, fitReadingText, MAX_READING_TEXT_BYTES, READING_TEXT_CUT_NOTE } from './reading-sender';
 
 describe('buildReadingCaptureBody', () => {
@@ -210,5 +211,26 @@ describe('buildReadingCaptureBody tags and social sources (READ-581)', () => {
 		expect('tags' in buildReadingCaptureBody({ ...base, tags: [] })).toBe(false);
 		expect('tags' in buildReadingCaptureBody({ ...base, tags: ['  '] })).toBe(false);
 		expect('tags' in buildReadingCaptureBody(base)).toBe(false);
+	});
+});
+
+describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
+	const base = { url: 'https://example.com/a', title: 't', siteName: 's', text: 'hello' };
+	it('sends the page HTML beside the text', () => {
+		const body = buildReadingCaptureBody({ ...base, html: '<html><body>hello</body></html>' });
+		expect(body.html).toBe('<html><body>hello</body></html>');
+		expect(body.text).toBe('hello');
+	});
+	it('over the cap or empty: no html, the save still has its text', () => {
+		const big = buildReadingCaptureBody({ ...base, html: 'a'.repeat(MAX_PAGE_HTML_CHARS + 1) });
+		expect('html' in big).toBe(false);
+		expect(big.text).toBe('hello');
+		expect('html' in buildReadingCaptureBody({ ...base, html: '' })).toBe(false);
+		expect('html' in buildReadingCaptureBody(base)).toBe(false);
+	});
+	it('says text_part only for a part, and only with text', () => {
+		expect(buildReadingCaptureBody({ ...base, textPart: true }).text_part).toBe(true);
+		expect('text_part' in buildReadingCaptureBody({ ...base, textPart: false })).toBe(false);
+		expect('text_part' in buildReadingCaptureBody({ ...base, text: ' ', textPart: true })).toBe(false);
 	});
 });

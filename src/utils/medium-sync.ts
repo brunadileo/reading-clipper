@@ -83,7 +83,8 @@ export interface MediumCollected {
 
 export interface MediumDeps extends SyncDeps {
 	fetchPage: (url: string) => Promise<{ status: number; html: string; finalUrl: string }>;
-	extractHtml: (html: string, url: string) => Promise<string>;
+	// READ-600: pageHtml is the cleaned page, sent beside the text.
+	extractHtml: (html: string, url: string) => Promise<{ text: string; pageHtml?: string }>;
 	checkFullText: (text: string) => FullTextCheck;
 	openListAndCollect: (url: string, wantNew: number, knownPostIds: string[], listCount: number) => Promise<MediumCollected>;
 }
@@ -367,6 +368,7 @@ export async function runMediumSync(deps: MediumDeps, kind: MediumRunKind): Prom
 			if (!firstSend) await deps.sleep(jitter(deps, 2000, 4000));
 			firstSend = false;
 			let text: string | undefined;
+			let html: string | undefined;
 			try {
 				// Only Medium's own pages are read; without a member tier only posts seen as unlocked on a list page are read.
 				if (!isMediumPostUrl(post.url) || (!isMemberTier(lib.tier) && !unlockedIds.has(post.id))) throw new SkipText();
@@ -375,13 +377,16 @@ export async function runMediumSync(deps: MediumDeps, kind: MediumRunKind): Prom
 				if (page.status === 401 || page.status === 403 || /<title>\s*just a moment/i.test(page.html)) throw new StopRun('signed-out', MEDIUM_SIGNED_OUT);
 				if (page.status >= 200 && page.status < 300 && page.html) {
 					const body = await deps.extractHtml(page.html, page.finalUrl || post.url);
-					if (countWords(body) >= MIN_WORDS && deps.checkFullText(body).ok) text = body;
+					if (countWords(body.text) >= MIN_WORDS && deps.checkFullText(body.text).ok) {
+						text = body.text;
+						html = body.pageHtml || undefined;
+					}
 				}
 			} catch (e) {
 				if (e instanceof StopRun) throw e;
 				text = undefined; // SkipText or any read error: the link alone
 			}
-			const sent = await sendWithRetry(deps, post, text);
+			const sent = await sendWithRetry(deps, post, text, html);
 			if (sent.status === 401) throw new StopRun('token', 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
 			// Still no good answer after the retries: stop. Pending and state are saved, so the next Sync continues here.
 			if (isTransientSend(sent)) throw new StopRun('error', `Lazy Reader did not answer (status ${sent.status ?? 'none'}). Press Sync to continue.`);
