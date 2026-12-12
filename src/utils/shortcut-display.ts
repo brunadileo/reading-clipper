@@ -17,3 +17,24 @@ export function shortcutKeys(shortcut: string | null | undefined): string[] {
 	}
 	return Array.from(s);
 }
+
+/** Where each browser keeps its extension shortcuts; null where an extension page cannot open it. */
+const SHORTCUT_PAGES: Record<string, { name: string; url: string }> = {
+	chrome: { name: 'Chrome', url: 'chrome://extensions/shortcuts' },
+	brave: { name: 'Brave', url: 'brave://extensions/shortcuts' },
+	edge: { name: 'Edge', url: 'edge://extensions/shortcuts' },
+};
+
+export function shortcutsChange(browserName: string): { button: string; hint: string; url: string } | null {
+	const page = SHORTCUT_PAGES[browserName];
+	if (!page) return null;
+	return { button: `Change in ${page.name}`, hint: `Opens ${page.url}, where ${page.name} keeps every extension's keys.`, url: page.url };
+}
+
+/** Phones have no keyboard shortcuts to change: the section and its menu entry go. */
+export function hideShortcutsOnMobile(browserName: string, doc: Document = document): boolean {
+	if (browserName !== 'firefox-mobile' && browserName !== 'mobile-safari') return false;
+	doc.querySelectorAll<HTMLElement>('#sidebar li[data-section="shortcuts"], #shortcuts-section')
+		.forEach((el) => el.style.setProperty('display', 'none'));
+	return true;
+}

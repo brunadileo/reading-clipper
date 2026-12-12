@@ -53,3 +53,7 @@ export function acceptConnect(sender: ConnectSender | undefined, token: unknown,
 	}
 	return origin === LAZYREADER_ORIGIN && isPlausibleToken(token);
 }
+
+/** Set by the relay only when this build can finish waiting articles (it needs the offscreen document). */
+export const CLIPPER_FINISH_ATTR = 'data-lazyreader-clipper-finish';
+export const canFinishArticles = (manifest: { permissions?: string[] } | undefined): boolean => !!manifest?.permissions?.includes('offscreen');

@@ -15,7 +15,7 @@ import { debounce } from '../utils/debounce';
 import { initializeSyncSettings } from './sync-settings';
 import { initializeFinishSettings } from './finish-settings';
 import { initializeConnectionSettings, setFieldValue } from './connection-settings';
-import { SHORTCUT_ORDER, SHORTCUT_ROWS, shortcutKeys } from '../utils/shortcut-display';
+import { SHORTCUT_ORDER, SHORTCUT_ROWS, shortcutKeys, shortcutsChange, hideShortcutsOnMobile } from '../utils/shortcut-display';
 import browser from '../utils/browser-polyfill';
 import { createUsageChart, aggregateUsageData, UsageMetric } from '../utils/charts';
 import { getClipHistory } from '../utils/storage-utils';
@@ -363,34 +363,17 @@ async function initializeKeyboardShortcuts(): Promise<void> {
 	if (!shortcutsList) return;
 
 	const browserName = await detectBrowser();
+	if (hideShortcutsOnMobile(browserName)) return;
 	const changeBtn = document.getElementById('shortcuts-change') as HTMLButtonElement | null;
 	const hint = document.getElementById('shortcuts-hint');
 
-	if (browserName === 'mobile-safari') {
-		// For Safari, display a message about keyboard shortcuts not being available
-		const messageItem = document.createElement('div');
-		messageItem.className = 'lr-row';
-		messageItem.textContent = getMessage('shortcutInstructionsSafari');
-		shortcutsList.appendChild(messageItem);
-		if (changeBtn) changeBtn.hidden = true;
-		if (hint) hint.hidden = true;
-		return;
-	}
-
-	// Where each browser keeps its extension shortcuts.
-	const shortcutPages: Record<string, string> = {
-		chrome: 'chrome://extensions/shortcuts',
-		brave: 'brave://extensions/shortcuts',
-		edge: 'edge://extensions/shortcuts',
-	};
-	const shortcutsUrl = shortcutPages[browserName];
 	if (changeBtn && hint) {
-		if (shortcutsUrl) {
-			const label = browserName === 'chrome' ? 'Chrome' : browserName === 'brave' ? 'Brave' : 'Edge';
-			changeBtn.textContent = `Change in ${label}`;
-			hint.textContent = `Opens ${shortcutsUrl}, where ${label} keeps every extension's keys.`;
+		const change = shortcutsChange(browserName);
+		if (change) {
+			changeBtn.textContent = change.button;
+			hint.textContent = change.hint;
 			changeBtn.addEventListener('click', () => {
-				void browser.tabs.create({ url: shortcutsUrl });
+				void browser.tabs.create({ url: change.url });
 			});
 		} else {
 			// Firefox cannot open about:addons from an extension page.

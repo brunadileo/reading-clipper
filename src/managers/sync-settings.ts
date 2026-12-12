@@ -1,6 +1,6 @@
 // Settings section "Sync (experimental)": one schedule setting with one Sync now
 // button and one status line, then a switch per service with its own Sync button
-// and Load older. Turning a switch on asks Chrome for site access to that service
+// and Load older. Turning a switch on asks the browser for site access to that service
 // only (optional_host_permissions), then shows any cost question; turning it off
 // keeps the permission but stops the sync. Text is plain English, not i18n keys.
 import browser from '../utils/browser-polyfill';
@@ -330,7 +330,7 @@ async function refreshSchedule(): Promise<void> {
 	}
 	setText(freqHint, state.frequency === 'manual'
 		? 'Runs only when you press Sync now.'
-		: 'Runs while Chrome is open. If Chrome was closed when a sync was due, it runs once when you come back. A waiting article is tried at most once an hour.');
+		: `Runs while this browser is open. If it was closed when a sync was due, it runs once when you come back.${offscreenSupported() ? ' A waiting article is tried at most once an hour.' : ''}`);
 }
 
 function setupSchedule(): void {
@@ -364,7 +364,7 @@ function setupSchedule(): void {
 }
 
 // Instagram sync is not in the first store listing (READ-48 choice 5): its row
-// is hidden and the finisher row takes the second number.
+// is hidden there.
 // Medium (READ-36) is hidden there too, and on builds without the offscreen
 // document it needs to read articles (Firefox, Safari).
 // READ-581: the five social networks are hidden in the store build as well.
@@ -382,20 +382,12 @@ function renumberRows(): void {
 
 export function initializeSyncSettings(): void {
 	setupSchedule();
-	if (IS_STORE_BUILD) {
-		for (const hidden of ['instagram', 'youtube', ...LIST_SERVICES]) {
-			(document.querySelector(`.sync-service[data-service="${hidden}"]`) as HTMLElement | null)?.style.setProperty('display', 'none');
-		}
-		const num = document.getElementById('finish-num');
-		if (num) num.textContent = '2';
-	}
-	if (!SERVICES.includes('medium')) {
-		(document.querySelector('.sync-service[data-service="medium"]') as HTMLElement | null)?.style.setProperty('display', 'none');
-		const num = document.getElementById('finish-num');
-		if (num && !IS_STORE_BUILD) num.textContent = '3';
-		const ytNum = document.getElementById('youtube-num');
-		if (ytNum && !IS_STORE_BUILD) ytNum.textContent = '4';
-	}
+	// READ-602: every row this build cannot run is hidden before the numbering,
+	// the finisher included (it needs the offscreen document).
+	const shown = new Set<string>(['schedule', ...SERVICES, ...(offscreenSupported() ? ['finish'] : [])]);
+	document.querySelectorAll<HTMLElement>('.sync-service[data-service]').forEach((row) => {
+		if (!shown.has(row.dataset.service!)) row.style.setProperty('display', 'none');
+	});
 	renumberRows();
 	SERVICES.forEach(setupService);
 	// Background runs change the saved state while this page is open.

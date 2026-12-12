@@ -31,7 +31,7 @@ export async function detectBrowser(): Promise<'chrome' | 'firefox' | 'firefox-m
 		const userAgent = navigator.userAgent.toLowerCase();
 		
 		if (userAgent.includes('firefox')) {
-			return userAgent.includes('mobile') ? 'firefox-mobile' : 'firefox';
+			return userAgent.includes('mobile') || userAgent.includes('android') ? 'firefox-mobile' : 'firefox';
 		} else if (userAgent.indexOf("edg/") > -1) {
 			return 'edge';
 		} else if (userAgent.indexOf("chrome") > -1) {
