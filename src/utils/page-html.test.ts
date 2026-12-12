@@ -21,7 +21,21 @@ describe('cleanPageHtml (READ-600)', () => {
 	const PRIVATE = `<html data-user="u-77" data-theme-state='{"k":1}'><head><meta name="csrf-token" content="SECRET1"><meta property="app:session" content="SECRET2"><meta name="description" content="About rivers"><!-- SECRET3 --></head>
 		<body onload="SECRET4()"><form><input type="hidden" name="authenticity_token" value="SECRET5"><input type="email" value="SECRET6@example.com"><textarea>SECRET7</textarea><select><option value="SECRET8">SECRET9</option></select><button value="SECRET10" onclick="go('SECRET11')">Go</button></form>
 		<p data-props='{"t":"SECRET12"}' nonce="SECRET13">Text<!-- SECRET14 --> goes on</p><pre data-lang="js"><code>x</code></pre><img data-src="https://a.b/lazy.png" alt="lazy"><ol><li value="3">third</li></ol>
-		<div contenteditable="true" role="textbox"><p>SECRET15 draft</p></div><div contenteditable="" role="textbox">SECRET16</div><div contenteditable="true"><p>An editable article</p></div><div contenteditable="false" role="textbox">Read only</div></body></html>`;
+		<div contenteditable="true" role="textbox"><p>SECRET15 draft</p></div><div contenteditable="" role="textbox">SECRET16</div><div contenteditable="true"><p>An editable article</p></div><div contenteditable="false" role="textbox">Read only</div><p>${'A plain line of the article. '.repeat(12)}</p></body></html>`;
+	// An editable page (a wiki, Notion): the article is in text boxes, the menu around it is not.
+	const boxed = `<main>${Array.from({ length: 6 }, (_, i) => `<div contenteditable="true" role="textbox">Block ${i} tells one plain thing about gardens and rivers.</div>`).join('')}</main>`;
+	const names = Array.from({ length: 60 }, (_, i) => `<a href="/p${i}">Page ${i}</a>`).join('');
+	const EDITABLE: Array<[string, string]> = [
+		['a div menu', `<div class="side">${names}</div>${boxed}`],
+		['role=navigation', `<div role="navigation">${names}</div>${boxed}`],
+		['a nav', `<nav>${names}</nav>${boxed}`],
+		['no menu', boxed],
+		['nested boxes', `<div>${names}</div><div contenteditable="true" role="textbox">${boxed}</div>`],
+		['no spaces between words', `<div>${'<a>目次の頁</a>'.repeat(20)}</div><div contenteditable="true" role="textbox">${'庭と川の話をひとつ書く。'.repeat(20)}</div>`],
+	];
+	it.each(EDITABLE)('sends no page when the article is in text boxes: %s', (_name, body) => {
+		expect(cleanPageHtml(parse(`<html><head><title>T</title></head><body>${body}</body></html>`))).toBe('');
+	});
 	it('takes out session keys, form fields, comments, code and data attributes', () => {
 		const html = cleanPageHtml(parse(PRIVATE));
 		expect(html).not.toMatch(/SECRET|onclick|onload|<input|<textarea|<select|<!--|data-user|data-props|data-theme-state/);
@@ -38,9 +52,13 @@ describe('cleanPageHtml (READ-600)', () => {
 	});
 	// GET_PAGE_TEXT_JS: the path of the sheet's script in a lazyreader checkout. Skipped without one.
 	it.skipIf(!process.env.GET_PAGE_TEXT_JS)('gives the same HTML as the iPhone sheet', () => {
-		const doc = parse(PRIVATE);
 		const sheet = new Function('document', `${readFileSync(process.env.GET_PAGE_TEXT_JS!, 'utf8')}; return new GetPageText().pageHtml();`);
-		expect(cleanPageHtml(doc)).toBe(sheet(doc));
+		const share = (draft: number) => `<body><p>${'word '.repeat(100 - draft)}</p><div contenteditable role="textbox">${'note '.repeat(draft)}</div></body>`;
+		for (const page of [PRIVATE, ...EDITABLE.map(([, body]) => body), share(20), share(21)]) {
+			const doc = parse(page);
+			expect(cleanPageHtml(doc)).toBe(sheet(doc));
+		}
+		expect([share(20), share(21)].map((p) => cleanPageHtml(parse(p)) !== '')).toEqual([true, false]);
 	});
 	it('leaves the page on screen as it was', () => {
 		const doc = parse('<body><script>x()</script><p>a</p></body>');

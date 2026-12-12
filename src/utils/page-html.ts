@@ -6,9 +6,11 @@
 export const MAX_PAGE_HTML_CHARS = 2_000_000;
 
 // Form fields go too: they hold what the reader typed, and hidden ones hold the site's session keys.
-const DROP = 'script, style, svg, noscript, iframe, template, link[rel~=stylesheet], input, textarea, select, option, ' +
-	// A rich text box holds a draft. Not every contenteditable: some sites show their article in one.
-	'[contenteditable]:not([contenteditable=false])[role=textbox]';
+const DROP = 'script, style, svg, noscript, iframe, template, link[rel~=stylesheet], input, textarea, select, option';
+// A rich text box holds a draft. Not every contenteditable: some sites show their article in one.
+const DRAFTS = '[contenteditable]:not([contenteditable=false])[role=textbox]';
+// More than this share of the page in such boxes: they are the article (an editable page), not a draft.
+const DRAFTS_MAX_SHARE = 0.2;
 // A meta tag with one of these in its name is a key of the reader's session, not about the page.
 const SECRET_NAME = /csrf|xsrf|token|nonce|session/i;
 const META_NAMES = ['name', 'property', 'itemprop', 'http-equiv', 'id'];
@@ -33,15 +35,46 @@ function keepsAttribute(tag: string, name: string, value: string): boolean {
 // What the clipper itself puts on a page: its panel, the highlighter menu and overlays.
 const OWN = '#obsidian-clipper-container, .obsidian-highlighter-menu, .obsidian-highlight-overlay, .obsidian-selection-action';
 
+/** The words and characters in an element, read text by text: textContent runs the words of two blocks together. */
+function textSize(doc: Document, root: Node): { words: number; chars: number } {
+	const size = { words: 0, chars: 0 };
+	const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+	while (walker.nextNode()) {
+		const words = (walker.currentNode.nodeValue ?? '').match(/\S+/g) ?? [];
+		size.words += words.length;
+		for (const w of words) size.chars += w.length;
+	}
+	return size;
+}
+
+/** Takes the drafts out. False when they are a real share of the page: what is left would be the menu around an article,
+ * and no page is better than that one. By words or by characters, for the languages that put no space between words. */
+function dropDrafts(doc: Document, clone: Element): boolean {
+	const boxes = Array.from(clone.querySelectorAll(DRAFTS));
+	if (!boxes.length) return true;
+	const page = textSize(doc, clone.querySelector('body') ?? clone);
+	const drafts = { words: 0, chars: 0 };
+	for (const box of boxes) {
+		if (box.parentElement?.closest(DRAFTS)) continue;
+		const size = textSize(doc, box);
+		drafts.words += size.words;
+		drafts.chars += size.chars;
+	}
+	if (drafts.words > DRAFTS_MAX_SHARE * page.words || drafts.chars > DRAFTS_MAX_SHARE * page.chars) return false;
+	boxes.forEach((box) => box.remove());
+	return true;
+}
+
 /** The page's HTML without scripts, styles, svg, frames, inline data: images, form fields, comments, session keys in meta
- * tags and code or private data in attributes. Links stay as they are, with what their address holds. '' when it is over the cap, and in
- * Reader mode, where the document is the clipper's own page and no longer the site's. Works on a clone, so the page on
+ * tags and code or private data in attributes. Links stay as they are, with what their address holds. '' when it is over the cap, when
+ * its article is in text boxes (an editable page), and in Reader mode, where the document is the clipper's own page and no longer the site's. Works on a clone, so the page on
  * screen does not change. */
 export function cleanPageHtml(doc: Document): string {
 	const root = doc.documentElement;
 	if (!root || root.classList.contains('obsidian-reader-active')) return '';
 	const clone = root.cloneNode(true) as Element;
 	clone.querySelectorAll(`${DROP}, ${OWN}`).forEach((el) => el.remove());
+	if (!dropDrafts(doc, clone)) return '';
 	clone.querySelectorAll('meta').forEach((el) => {
 		if (META_NAMES.some((a) => SECRET_NAME.test(el.getAttribute(a) ?? ''))) el.remove();
 	});
