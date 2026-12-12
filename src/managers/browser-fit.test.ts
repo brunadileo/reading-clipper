@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+// READ-602: the Settings page of every build. settings.html and the manifest are
+// the ones webpack.config.js ships for that build (Edge gets the store build).
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { shortcutsChange } from '../utils/shortcut-display';
+
+const h = vi.hoisted(() => ({ manifest: {} as any }));
+vi.mock('../utils/browser-polyfill', () => ({
+	default: {
+		permissions: { request: vi.fn(async () => true), contains: vi.fn(async () => false) },
+		runtime: { getManifest: () => h.manifest, sendMessage: vi.fn(async () => ({ ok: true })) },
+		storage: { local: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) }, sync: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) }, onChanged: { addListener: vi.fn() } },
+		tabs: { create: vi.fn() },
+	},
+}));
+
+const root = resolve(__dirname, '../..');
+const config = createRequire(__filename)(resolve(root, 'webpack.config.js'));
+const BUILDS = { chrome: { BROWSER: 'chrome' }, store: { BROWSER: 'chrome', STORE: '1' }, firefox: { BROWSER: 'firefox' }, safari: { BROWSER: 'safari' } };
+
+function shipped(env: Record<string, string>) {
+	const [main] = config(env, { mode: 'production' });
+	const patterns = main.plugins.flatMap((p: any) => p.patterns ?? []);
+	const read = (from: string) => readFileSync(resolve(root, from), 'utf8');
+	const manifest = JSON.parse(read(patterns.find((p: any) => p.to === 'manifest.json').from));
+	const page = patterns.find((p: any) => p.to === 'settings.html');
+	const html: string | null = page ? String(page.transform ? page.transform(Buffer.from(read(page.from))) : read(page.from)) : null;
+	return { manifest, html };
+}
+
+/** The Settings page as that build shows it once the Sync section is set up. */
+async function open(build: keyof typeof BUILDS) {
+	const { manifest, html } = shipped(BUILDS[build]);
+	h.manifest = manifest;
+	document.body.innerHTML = new DOMParser().parseFromString(html!, 'text/html').body.innerHTML;
+	const offscreen = manifest.permissions.includes('offscreen');
+	vi.stubGlobal('chrome', { runtime: { getManifest: () => manifest }, ...(offscreen ? { offscreen: {} } : {}) });
+	vi.stubGlobal('STORE_BUILD', build === 'store');
+	vi.resetModules();
+	(await import('./sync-settings')).initializeSyncSettings();
+	(await import('./finish-settings')).initializeFinishSettings();
+	(await import('./connection-settings')).initializeConnectionSettings();
+	await new Promise((r) => setTimeout(r, 0));
+}
+
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('.sync-service'))
+	.filter((r) => r.style.display !== 'none' && r.querySelector('.lr-num'))
+	.map((r) => `${r.querySelector('.lr-num')!.textContent} ${r.dataset.service}`);
+const numbered = (names: string[]) => names.map((n, i) => `${i + 1} ${n}`);
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('row numbers per build', () => {
+	const expected = {
+		chrome: ['substack', 'instagram', 'medium', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
+		store: ['substack', 'finish'],
+		firefox: ['substack', 'instagram', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
+	} as const;
+	for (const [build, names] of Object.entries(expected)) {
+		it(`${build}: shown rows are numbered 1 to ${names.length}`, async () => {
+			await open(build as keyof typeof BUILDS);
+			expect(rows()).toEqual(numbered([...names]));
+		});
+	}
+	it('safari ships no Settings page, so it has no rows to number', () => {
+		expect(shipped(BUILDS.safari).html).toBeNull();
+	});
+});
+
+describe('wording per browser', () => {
+	for (const build of ['chrome', 'store', 'firefox'] as const) {
+		it(`${build}: the Settings page names no browser`, async () => {
+			await open(build);
+			expect(document.body.textContent).not.toMatch(/Chrome|Firefox|Safari|\bEdge\b/);
+			expect(document.getElementById('sync-frequency-hint')!.textContent).toContain('this browser');
+		});
+	}
+	it('no manifest description names a browser', () => {
+		for (const env of Object.values(BUILDS)) expect(shipped(env).manifest.description).not.toMatch(/Chrome|Firefox|Safari|\bEdge\b/);
+	});
+	it('the shortcuts button names the browser it runs in', () => {
+		expect(shortcutsChange('chrome')!.button).toBe('Change in Chrome');
+		expect(shortcutsChange('edge')!.button).toBe('Change in Edge');
+		expect(shortcutsChange('brave')!.button).toBe('Change in Brave');
+		for (const other of ['firefox', 'safari', 'orion', 'other']) expect(shortcutsChange(other)).toBeNull();
+	});
+});
+
+describe('token field', () => {
+	beforeEach(() => open('firefox'));
+	it('is not a password field, so no browser offers to save it', () => {
+		expect(document.querySelector('input[type="password"]:not(#settings-container input)')).toBeNull();
+		expect((document.getElementById('reading-token-input') as HTMLInputElement).type).toBe('text');
+	});
+	it('stays masked until the eye is pressed', () => {
+		const input = document.getElementById('reading-token-input')!;
+		const eye = document.getElementById('reading-token-eye')!;
+		expect(input.className).toContain('lr-secret');
+		expect(input.classList.contains('is-shown')).toBe(false);
+		eye.click();
+		expect(input.classList.contains('is-shown')).toBe(true);
+		eye.click();
+		expect(input.classList.contains('is-shown')).toBe(false);
+	});
+});
+
+describe('Firefox manifest has what the Sync rows ask for', () => {
+	it('declares alarms for the schedule and cookies for YouTube, X and LinkedIn', async () => {
+		const { manifest } = shipped(BUILDS.firefox);
+		const { PERMISSIONS } = await import('../utils/sync-origins');
+		expect(manifest.permissions).toContain('alarms');
+		for (const wanted of Object.values(PERMISSIONS).flat()) expect(manifest.optional_permissions).toContain(wanted);
+	});
+});

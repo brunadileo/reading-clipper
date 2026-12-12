@@ -15,7 +15,7 @@ import { debounce } from '../utils/debounce';
 import { initializeSyncSettings } from './sync-settings';
 import { initializeFinishSettings } from './finish-settings';
 import { initializeConnectionSettings, setFieldValue } from './connection-settings';
-import { SHORTCUT_ORDER, SHORTCUT_ROWS, shortcutKeys } from '../utils/shortcut-display';
+import { SHORTCUT_ORDER, SHORTCUT_ROWS, shortcutKeys, shortcutsChange } from '../utils/shortcut-display';
 import browser from '../utils/browser-polyfill';
 import { createUsageChart, aggregateUsageData, UsageMetric } from '../utils/charts';
 import { getClipHistory } from '../utils/storage-utils';
@@ -377,25 +377,18 @@ async function initializeKeyboardShortcuts(): Promise<void> {
 		return;
 	}
 
-	// Where each browser keeps its extension shortcuts.
-	const shortcutPages: Record<string, string> = {
-		chrome: 'chrome://extensions/shortcuts',
-		brave: 'brave://extensions/shortcuts',
-		edge: 'edge://extensions/shortcuts',
-	};
-	const shortcutsUrl = shortcutPages[browserName];
 	if (changeBtn && hint) {
-		if (shortcutsUrl) {
-			const label = browserName === 'chrome' ? 'Chrome' : browserName === 'brave' ? 'Brave' : 'Edge';
-			changeBtn.textContent = `Change in ${label}`;
-			hint.textContent = `Opens ${shortcutsUrl}, where ${label} keeps every extension's keys.`;
+		const change = shortcutsChange(browserName);
+		if (change) {
+			changeBtn.textContent = change.button;
+			hint.textContent = change.hint;
 			changeBtn.addEventListener('click', () => {
-				void browser.tabs.create({ url: shortcutsUrl });
+				void browser.tabs.create({ url: change.url });
 			});
 		} else {
 			// Firefox cannot open about:addons from an extension page.
 			changeBtn.hidden = true;
-			hint.textContent = browserName === 'firefox'
+			hint.textContent = browserName === 'firefox' || browserName === 'firefox-mobile'
 				? 'Open about:addons in Firefox, click the gear, then choose Manage Extension Shortcuts.'
 				: getMessage('shortcutInstructionsDefault');
 		}

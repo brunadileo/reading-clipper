@@ -3,6 +3,7 @@
 import browser from '../utils/browser-polyfill';
 import { describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, isEnabled, loadFinishState } from '../utils/waiting-finisher';
 import { setText } from '../utils/set-text';
+import { offscreenSupported } from '../utils/offscreen-doc';
 import { describePushStatus, loadPushState } from '../utils/clipper-push';
 import { loadReadingSettings } from '../utils/storage-utils';
 
@@ -43,11 +44,8 @@ async function refresh(): Promise<void> {
 export function initializeFinishSettings(): void {
 	const toggle = document.getElementById('finish-toggle') as HTMLInputElement | null;
 	if (!toggle) return;
-	// Chrome only (offscreen document); the Firefox and Safari builds hide it.
-	if (!browser.runtime.getManifest().permissions?.includes('offscreen')) {
-		(toggle.closest('[data-service="finish"]') as HTMLElement | null)?.style.setProperty('display', 'none');
-		return;
-	}
+	// Needs the offscreen document. Without it sync-settings.ts hides the row, before it numbers them.
+	if (!offscreenSupported()) return;
 	const status = document.getElementById('finish-status');
 	const allow = document.getElementById('finish-allow') as HTMLButtonElement | null;
 	// permissions.request has to run inside the click, before any await.

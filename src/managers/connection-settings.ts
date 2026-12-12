@@ -80,6 +80,14 @@ async function refresh(): Promise<void> {
 }
 
 export function initializeConnectionSettings(): void {
+	// The token stays masked until the eye is pressed.
+	const eye = document.getElementById('reading-token-eye');
+	eye?.addEventListener('click', () => {
+		const shown = !!document.getElementById('reading-token-input')?.classList.toggle('is-shown');
+		eye.setAttribute('aria-pressed', String(shown));
+		eye.setAttribute('aria-label', shown ? 'Hide token' : 'Show token');
+	});
+
 	const action = document.getElementById('connection-action');
 	action?.addEventListener('click', async () => {
 		const { token } = await loadReadingSettings();
