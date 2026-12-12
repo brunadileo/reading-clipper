@@ -1,3 +1,4 @@
+import { changeBox } from './clip-part';
 import { generalSettings, saveSettings } from './storage-utils';
 import { PromptVariable, Template, ModelConfig, Provider } from '../types/types';
 import { compileTemplate } from './template-compiler';
@@ -657,11 +658,14 @@ export async function handleInterpreterUI(
 		// Add done class to container
 		interpreterContainer?.classList.add('done');
 		
-		// Update fields with responses
-		replacePromptVariables(promptVariables, promptResponses);
+		const clipBox = document.getElementById('note-content-field') as HTMLTextAreaElement | null;
+		changeBox(() => clipBox?.value ?? '', () => {
+			// Update fields with responses
+			replacePromptVariables(promptVariables, promptResponses);
 
-		// Update fields with details of the model that was used
-		replaceModelVariables(modelConfig, provider);
+			// Update fields with details of the model that was used
+			replaceModelVariables(modelConfig, provider);
+		});
 
 		// Re-enable clip button
 		clipButton.disabled = false;

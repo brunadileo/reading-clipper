@@ -3,6 +3,8 @@
 // request has to run from the background worker (see background.ts), not
 // from this popup/content-script context.
 import browser from './browser-polyfill';
+import { MAX_PAGE_HTML_CHARS } from './page-html';
+import { isTransientSend } from './sync-core';
 
 export interface ReadingCaptureBody {
 	url: string;
@@ -21,6 +23,13 @@ export interface ReadingCaptureBody {
 	// READ-581: folder or collection names of a synced save (an X bookmark folder,
 	// an Instagram or TikTok collection). The server keeps at most 5.
 	tags?: string[];
+	// READ-600: the page's cleaned HTML (page-html.ts). The server keeps it as the save's original. Left out when
+	// empty or over the cap.
+	html?: string;
+	// Always beside html: says page-html.ts cleaned it. The server keeps no page without it.
+	html_cleaned?: 1;
+	// READ-600: true when the reader cut or edited the text, which the server then keeps as it is.
+	text_part?: true;
 }
 
 // READ-581 adds the five social networks.
@@ -41,6 +50,8 @@ export interface BuildReadingCaptureBodyParams {
 	via?: ReadingVia;
 	note?: string;
 	tags?: string[];
+	html?: string;
+	textPart?: boolean;
 }
 
 export const MAX_READING_NOTE_CHARS = 10000;
@@ -113,6 +124,11 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 	// page itself instead of storing an empty article.
 	if (text.length > 0) {
 		body.text = fitReadingText(text);
+		if (params.textPart) body.text_part = true;
+	}
+	if (params.html && params.html.length <= MAX_PAGE_HTML_CHARS) {
+		body.html = params.html;
+		body.html_cleaned = 1;
 	}
 
 	return body;
@@ -126,14 +142,29 @@ export interface ReadingSendResult {
 }
 
 /**
- * The POST itself. Runs in the background worker only (the endpoint sends no
- * CORS headers). Never logs the token.
+ * The save's request. Runs in the background worker only (the endpoint sends no
+ * CORS headers). READ-600: a save that fails with the page HTML goes once more
+ * without it, because the save matters more than its original. Safe to repeat:
+ * capture dedupes by URL.
  */
 export async function postCapture(
 	body: ReadingCaptureBody,
 	captureUrl: string,
 	token: string,
 	fetchFn: typeof fetch = fetch
+): Promise<ReadingSendResult> {
+	const result = await postOnce(body, captureUrl, token, fetchFn);
+	if (!body.html || !isTransientSend(result)) return result;
+	const { html: _html, html_cleaned: _cleaned, ...rest } = body;
+	return postOnce(rest, captureUrl, token, fetchFn);
+}
+
+/** The POST itself. Never logs the token. */
+async function postOnce(
+	body: ReadingCaptureBody,
+	captureUrl: string,
+	token: string,
+	fetchFn: typeof fetch
 ): Promise<ReadingSendResult> {
 	if (!captureUrl || !token) return { ok: false, status: 401, error: 'Missing capture URL or token' };
 	try {

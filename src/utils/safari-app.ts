@@ -3,6 +3,7 @@
 // handler (SafariWebExtensionHandler.swift), which saves it with the share sheet's code (ShareCore.swift) and the
 // token the app stored at sign-in. The token never reaches JavaScript. Tests and the other builds see false.
 import type { ReadingCaptureBody, ReadingSendResult } from './reading-sender';
+import { isTransientSend } from './sync-core';
 
 declare const SAFARI_APP: boolean;
 
@@ -15,15 +16,27 @@ export type NativeSend = (message: Record<string, unknown>) => Promise<unknown>;
 
 /** Saves through the app. 401 means nobody is signed in to the app, or the server turned its token away. */
 export async function captureThroughApp(body: ReadingCaptureBody, send: NativeSend): Promise<ReadingSendResult> {
+	const message = {
+		type: 'save',
+		url: body.url,
+		title: body.title,
+		siteName: body.site_name,
+		...(body.text ? { text: body.text } : {}),
+		...(body.note ? { note: body.note } : {}),
+		// READ-600: an app from before it ignores both.
+		...(body.text_part ? { textPart: true } : {}),
+	};
 	try {
-		const reply = await send({
-			type: 'save',
-			url: body.url,
-			title: body.title,
-			siteName: body.site_name,
-			...(body.text ? { text: body.text } : {}),
-			...(body.note ? { note: body.note } : {}),
-		}) as ReadingSendResult | undefined | null;
+		// READ-600: the page HTML can be large. Safari does not say how big a message to the app may be, and a server that
+		// stops on the page answers 5xx, so both go again without it: the save matters more than its original. The app
+		// gives a server error no status; a link it refuses (400) or a missing sign-in (401) has one.
+		let reply: ReadingSendResult | undefined | null;
+		if (body.html) {
+			reply = await send({ ...message, html: body.html, htmlCleaned: body.html_cleaned }).catch(() => undefined) as ReadingSendResult | undefined | null;
+			if (!reply || typeof reply.ok !== 'boolean' || isTransientSend(reply)) reply = await send(message) as ReadingSendResult | undefined | null;
+		} else {
+			reply = await send(message) as ReadingSendResult | undefined | null;
+		}
 		if (!reply || typeof reply.ok !== 'boolean') return { ok: false, error: 'The Lazy Reader app did not answer' };
 		return reply;
 	} catch (error) {

@@ -10,7 +10,7 @@ import { readYouTubeTranscript } from './youtube-transcript';
 import { ensureOffscreen, offscreenSupported, releaseOffscreen } from './offscreen-doc';
 import {
 	FINISH_ORIGINS, loadFinishState, runFinisher, saveFinishState, MAX_HTML_BYTES,
-	type FinisherDeps, type FinishTrigger,
+	type FinisherDeps, type FinishTrigger, type PageText,
 } from './waiting-finisher';
 
 const TAB_LOAD_CAP_MS = 15_000;
@@ -50,11 +50,11 @@ const c = () => chrome as any;
 // in a run, let go when the run ends; it closes only when nobody else uses it.
 const OFFSCREEN_HOLDER = 'finish';
 
-async function askOffscreen(message: Record<string, unknown>): Promise<{ text: string; title: string }> {
+async function askOffscreen(message: Record<string, unknown>): Promise<PageText> {
 	await ensureOffscreen(OFFSCREEN_HOLDER);
 	const res: any = await withTimeout(c().runtime.sendMessage({ target: 'offscreen', ...message }), EXTRACT_CAP_MS, 'Offscreen extraction');
 	if (!res?.ok) throw new Error(res?.error || 'Offscreen extraction failed');
-	return { text: String(res.text || ''), title: String(res.title || '') };
+	return { text: String(res.text || ''), title: String(res.title || ''), pageHtml: String(res.pageHtml || '') };
 }
 
 // --- primary method: worker fetch with the browser's own cookies ----------
@@ -111,7 +111,7 @@ async function closeLeftoverWindow(): Promise<void> {
 	} catch { /* nothing to close */ }
 }
 
-async function openForExtraction(url: string): Promise<{ text: string; title: string } | null> {
+async function openForExtraction(url: string): Promise<PageText | null> {
 	let windowId: number | undefined;
 	try {
 		const win = await browser.windows.create({ url, focused: false, state: 'normal' });
@@ -130,7 +130,7 @@ async function openForExtraction(url: string): Promise<{ text: string; title: st
 		const page = await withTimeout(extractFromTab(tabId), EXTRACT_CAP_MS, 'Page extraction');
 		if (!page || !page.content) return null;
 		const md = await askOffscreen({ action: 'contentToMarkdown', html: page.content, url: tab.url || url });
-		return { text: md.text, title: tab.title || '' };
+		return { text: md.text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
 	} finally {
 		if (windowId !== undefined) await closeWindow(windowId);
 	}

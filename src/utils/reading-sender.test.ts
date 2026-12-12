@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { MAX_PAGE_HTML_CHARS } from './page-html';
 import { buildReadingCaptureBody, captureWithToken, postCapture, fitReadingText, MAX_READING_TEXT_BYTES, READING_TEXT_CUT_NOTE } from './reading-sender';
 
 describe('buildReadingCaptureBody', () => {
@@ -210,5 +211,58 @@ describe('buildReadingCaptureBody tags and social sources (READ-581)', () => {
 		expect('tags' in buildReadingCaptureBody({ ...base, tags: [] })).toBe(false);
 		expect('tags' in buildReadingCaptureBody({ ...base, tags: ['  '] })).toBe(false);
 		expect('tags' in buildReadingCaptureBody(base)).toBe(false);
+	});
+});
+
+describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
+	const base = { url: 'https://example.com/a', title: 't', siteName: 's', text: 'hello' };
+	it('sends the page HTML beside the text', () => {
+		const body = buildReadingCaptureBody({ ...base, html: '<html><body>hello</body></html>' });
+		expect(body.html).toBe('<html><body>hello</body></html>');
+		expect(body.html_cleaned).toBe(1);
+		expect(body.text).toBe('hello');
+	});
+	it('over the cap or empty: no html, the save still has its text', () => {
+		const big = buildReadingCaptureBody({ ...base, html: 'a'.repeat(MAX_PAGE_HTML_CHARS + 1) });
+		expect('html' in big).toBe(false);
+		expect(big.text).toBe('hello');
+		expect('html' in buildReadingCaptureBody({ ...base, html: '' })).toBe(false);
+		expect('html_cleaned' in big || 'html_cleaned' in buildReadingCaptureBody(base)).toBe(false);
+		expect('html' in buildReadingCaptureBody(base)).toBe(false);
+	});
+	it('says text_part only for a part, and only with text', () => {
+		expect(buildReadingCaptureBody({ ...base, textPart: true }).text_part).toBe(true);
+		expect('text_part' in buildReadingCaptureBody({ ...base, textPart: false })).toBe(false);
+		expect('text_part' in buildReadingCaptureBody({ ...base, text: ' ', textPart: true })).toBe(false);
+	});
+});
+
+describe('postCapture without the page HTML (READ-600)', () => {
+	const body = { url: 'https://example.com/a', title: 'T', site_name: 'S', text: 'hello', html: '<p>hello</p>', html_cleaned: 1 as const };
+	const answers = (...list: Array<number | Error>) => vi.fn(async (_url: any, _init?: any) => {
+		const a = list.shift() ?? 200;
+		if (a instanceof Error) throw a;
+		return new Response('{}', { status: a });
+	});
+	const sentBodies = (f: ReturnType<typeof answers>) => f.mock.calls.map((c) => JSON.parse(c[1].body));
+	it.each([[546], [502], [new TypeError('Failed to fetch')]])('after %s it goes once more without it', async (bad) => {
+		const f = answers(bad as any, 200);
+		expect((await postCapture(body, 'https://lazyreader.app/api/capture', 't', f as any)).ok).toBe(true);
+		const [first, second] = sentBodies(f);
+		expect(first).toMatchObject({ html: '<p>hello</p>', html_cleaned: 1 });
+		expect(second).toEqual({ url: body.url, title: 'T', site_name: 'S', text: 'hello' });
+	});
+	it('once only, and not for an answer about the save itself', async () => {
+		const down = answers(500, 500, 200);
+		expect((await postCapture(body, 'https://lazyreader.app/api/capture', 't', down as any)).status).toBe(500);
+		expect(down).toHaveBeenCalledTimes(2);
+		for (const status of [200, 400, 401, 429]) {
+			const f = answers(status);
+			await postCapture(body, 'https://lazyreader.app/api/capture', 't', f as any);
+			expect(f, String(status)).toHaveBeenCalledTimes(1);
+		}
+		const plain = answers(500);
+		await postCapture({ ...body, html: undefined }, 'https://lazyreader.app/api/capture', 't', plain as any);
+		expect(plain).toHaveBeenCalledTimes(1);
 	});
 });

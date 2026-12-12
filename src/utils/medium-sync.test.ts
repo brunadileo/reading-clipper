@@ -129,7 +129,7 @@ function setup(w: World, opts: { store?: any; articles?: (url: string) => string
 			if (typeof a !== 'string') return { status: a.status, html: '', finalUrl: url };
 			return { status: 200, html: a, finalUrl: url };
 		},
-		extractHtml: async (html) => htmlToText(html.match(/<article>([\s\S]*)<\/article>/)?.[1] ?? ''),
+		extractHtml: async (html) => ({ text: htmlToText(html.match(/<article>([\s\S]*)<\/article>/)?.[1] ?? ''), pageHtml: `clean:${html}` }),
 		checkFullText,
 		openListAndCollect: collect,
 	};
@@ -169,6 +169,15 @@ describe('runMediumSync', () => {
 		expect(st.lastSuccess).not.toBeNull();
 		// the clipper never sends its own GraphQL and never writes to Medium
 		expect(fetchFn.calls.every((u) => !u.includes('/_/graphql'))).toBe(true);
+	});
+
+	it('sends the page HTML beside the text, and none with a link alone (READ-600)', async () => {
+		const { deps, sent } = setup({ lists: many(1) }, { articles: (url) => (url.includes(postIdOf(1, 0)) ? postHtml(words(400)) : { status: 500 }) });
+		await runMediumSync(deps, 'manual');
+		expect(sent[0].text).toBeTruthy();
+		expect(sent[0].html).toBe(`clean:${postHtml(words(400))}`);
+		expect(sent[1].text).toBeUndefined();
+		expect('html' in sent[1]).toBe(false);
 	});
 
 	it('skips lists the user does not own', async () => {

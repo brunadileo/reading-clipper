@@ -4,6 +4,7 @@ import { incrementStat, addHistoryEntry, getClipHistory } from '../utils/storage
 import { generateFrontmatter } from '../utils/obsidian-note-creator';
 import { buildReadingCaptureBody, sendToReading, READING_TEXT_CUT_NOTE, MAX_READING_NOTE_CHARS } from '../utils/reading-sender';
 import { extractPageContent, initializePageContent } from '../utils/content-extractor';
+import { boxIsPart, clipBoxFill, fillIsPart, setClipBoxFill } from '../utils/clip-part';
 import { compileTemplate } from '../utils/template-compiler';
 import { initializeIcons, getPropertyTypeIcon } from '../icons/icons';
 import { findMatchingTemplate, initializeTriggers } from '../utils/triggers';
@@ -949,6 +950,8 @@ async function fillTemplateFieldValues(currentTabId: number, template: Template 
 	const noteContentField = document.getElementById('note-content-field') as HTMLTextAreaElement;
 	if (noteContentField) {
 		noteContentField.value = template.noteContentFormat ? formattedContent : '';
+		// Read back from the box, which normalizes line ends.
+		setClipBoxFill({ text: noteContentField.value, part: fillIsPart(variables, generalSettings) });
 	}
 
 	if (generalSettings.interpreterEnabled) {
@@ -1327,13 +1330,18 @@ function determineMainAction() {
 	}
 }
 
-async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, noteNameField: HTMLInputElement | null): Promise<void> {
-	if (!currentTabId || !currentTemplate) return;
+/** Answers the page's HTML for the save's original ('' when it could not be read). With `keepBox` (READ-600: the reader
+ * chose a part, or the interpreter answered in it) the box stays as it is and only the HTML is read. */
+async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, noteNameField: HTMLInputElement | null, keepBox: boolean): Promise<string> {
+	if (!currentTabId || !currentTemplate) return '';
 	const oldContent = noteContentField.value;
 	const oldName = noteNameField?.value;
+	let pageHtml = '';
 	try {
 		const data = await extractPageContent(currentTabId, true);
-		if (!data) return;
+		if (!data) return '';
+		pageHtml = data.pageHtml ?? '';
+		if (keepBox) return pageHtml;
 		const tab = await getTabInfo(currentTabId);
 		const initialized = await initializePageContent(
 			data.content, data.selectedHtml, data.extractedContent, tab.url || '',
@@ -1341,16 +1349,22 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 			data.author, data.description, data.favicon, data.image, data.published,
 			data.site, data.wordCount, data.language || '', data.metaTags
 		);
-		if (!initialized) return;
+		if (!initialized) return pageHtml;
 		currentVariables = initialized.currentVariables;
 		await fillTemplateFieldValues(currentTabId, currentTemplate, initialized.currentVariables, data.schemaOrgData);
-		if (noteContentField.value.length < oldContent.length) noteContentField.value = oldContent;
+		if (noteContentField.value.length < oldContent.length) {
+			noteContentField.value = oldContent;
+			setClipBoxFill({ text: oldContent, part: false });
+		}
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
 	} catch (error) {
 		console.warn('Scroll-to-load refresh failed, saving the text already loaded:', error);
 		noteContentField.value = oldContent;
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
+		// keepBox leaves the box alone, so this only puts back a box that was whole: Try again must not take it for an edit.
+		if (!keepBox) setClipBoxFill({ text: oldContent, part: false });
 	}
+	return pageHtml;
 }
 
 // The server counts the note in code points, so the popup does too. A native
@@ -1415,7 +1429,12 @@ async function handleClipObsidian(): Promise<void> {
 
 		// LazyReader save only: re-extract once, non-memoized, with scroll-to-load
 		// so lazily drawn blocks are in the text. Keeps the longer content.
-		await refreshContentWithScroll(noteContentField, noteNameField);
+		// READ-600: text the reader cut or edited is sent as it is in the box.
+		// So is text that holds the interpreter's answers, which a fresh fill of the template would lose.
+		const keepBox = boxIsPart(noteContentField.value, clipBoxFill()) || clipBoxFill()?.answered === true;
+		const pageHtml = await refreshContentWithScroll(noteContentField, noteNameField, keepBox);
+		// Asked again: the refresh may have picked up text the reader selected after the side panel opened.
+		const textPart = boxIsPart(noteContentField.value, clipBoxFill());
 
 		const noteName = noteNameField?.value || '';
 		const tabInfo = await getCurrentTabInfo();
@@ -1425,6 +1444,8 @@ async function handleClipObsidian(): Promise<void> {
 			title: noteName,
 			siteName: currentVariables['{{site}}'] || '',
 			text: noteContentField.value,
+			html: pageHtml,
+			textPart,
 			via: 'chrome-clipper', // the Safari build drops it: the app names its own channel (READ-383)
 			note: capReadingNote((document.getElementById('reading-note') as HTMLTextAreaElement | null)?.value ?? ''),
 		});

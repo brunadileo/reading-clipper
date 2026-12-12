@@ -4,7 +4,7 @@
 //        code is 'needs_text' (an article) 'needs_transcript' (a YouTube video, READ-38) or
 //        'needs_feed' (READ-414, a followed site's feed the server cannot open);
 //        a server that predates it sends no code, read as 'needs_text'.
-//   POST {base}/provideText  x-reader-token, { item_id, text, title?, publisher? } | { item_id, outcome: 'unreadable' }
+//   POST {base}/provideText  x-reader-token, { item_id, text, title?, publisher?, html?, html_cleaned? } | { item_id, outcome: 'unreadable' }
 //        title (READ-249) is sent only when the clipper read a real one from the page; the
 //        server keeps an existing real title and uses this one only when the item has none.
 //        READ-357: YouTube transcripts send the video's title and, as publisher, the channel;
@@ -15,6 +15,8 @@
 //        rows are listed only because the request asks for that code.
 //        -> { feed, added } | { needs_device: "<url>" } (read this link next) | { feed, already: true }
 // {base} comes from the capture URL setting: ".../api/capture" -> ".../api".
+
+import { isTransientSend } from './sync-core';
 
 export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
@@ -44,7 +46,8 @@ export interface ProvideResult {
 
 export interface WaitingApi {
 	list(): Promise<ListResult>;
-	provideText(itemId: string, text: string, title?: string, publisher?: string): Promise<ProvideResult>;
+	// READ-600: html is the page the text was read from (page-html.ts), kept by the server as the save's original.
+	provideText(itemId: string, text: string, title?: string, publisher?: string, html?: string): Promise<ProvideResult>;
 	markUnreadable(itemId: string): Promise<ProvideResult>;
 	provideFeedText(feedId: string, text: string): Promise<ProvideResult>;
 }
@@ -109,11 +112,14 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 			const r = await post(fetchFn, listUrl!, token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'] });
 			return { ok: r.ok, status: r.status, items: r.ok ? parseWaitingItems(r.json) : [], error: r.error };
 		},
-		async provideText(itemId, text, title, publisher) {
+		async provideText(itemId, text, title, publisher, html) {
 			if (missing) return bad;
 			const t = (title ?? '').trim();
 			const p = (publisher ?? '').trim();
-			const r = await post(fetchFn, provideUrl!, token, { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}) });
+			const body = { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}) };
+			let r = await post(fetchFn, provideUrl!, token, html ? { ...body, html, html_cleaned: 1 } : body);
+			// READ-600: the text matters more than the page: once more without the HTML.
+			if (html && isTransientSend(r)) r = await post(fetchFn, provideUrl!, token, body);
 			return { ok: r.ok, status: r.status, outcome: r.json?.outcome, error: r.error };
 		},
 		async markUnreadable(itemId) {

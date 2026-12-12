@@ -150,7 +150,8 @@ export interface SendResult {
 	error?: string;
 }
 
-export type SendFn = (post: SyncPost, text: string | undefined) => Promise<SendResult>;
+// READ-600: html is the post's page, sent beside the text it was read from (Substack and Medium only).
+export type SendFn = (post: SyncPost, text: string | undefined, html?: string) => Promise<SendResult>;
 
 /** Waits before the 1st and 2nd retry of a send that got a gateway or network error. */
 export const SEND_RETRY_DELAYS_MS = [3000, 10000];
@@ -161,10 +162,10 @@ export const isTransientSend = (r: SendResult) => !r.ok && (r.status === undefin
 /**
  * deps.send, retried twice (3 s, then 10 s) on a network error or a 5xx. Safe
  * because capture dedupes by URL. Any other answer, 401 and 4xx included, comes
- * back at once for the caller's own rules.
+ * back at once for the caller's own rules. READ-600: the retries leave the page HTML out.
  */
-export async function sendWithRetry(deps: SyncDeps, post: SyncPost, text: string | undefined): Promise<SendResult> {
-	let res = await deps.send(post, text);
+export async function sendWithRetry(deps: SyncDeps, post: SyncPost, text: string | undefined, html?: string): Promise<SendResult> {
+	let res = await deps.send(post, text, html);
 	for (const wait of SEND_RETRY_DELAYS_MS) {
 		if (!isTransientSend(res)) return res;
 		await deps.sleep(wait);
