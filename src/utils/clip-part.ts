@@ -5,6 +5,21 @@
 export interface BoxFill {
 	text: string;
 	part: boolean;
+	// The interpreter put its answers in the box. Not a part, but a fresh fill of the template would lose them.
+	answered?: boolean;
+}
+
+let fill: BoxFill | null = null;
+export const clipBoxFill = (): BoxFill | null => fill;
+export const setClipBoxFill = (next: BoxFill | null): void => { fill = next; };
+
+/** Runs a change the clipper itself makes to the box (the interpreter's answers). Such a change is not the reader's
+ * edit; an edit the reader made before it still counts as one. */
+export function changeBox(read: () => string, change: () => void): void {
+	const before = fill;
+	const untouched = !!before && read().trim() === before.text.trim();
+	change();
+	if (before && untouched && read() !== before.text) fill = { ...before, text: read(), answered: true };
 }
 
 /** Pure: the fill holds only a part when the reader had text selected, or when highlights take the page's place. */

@@ -4,6 +4,7 @@
 // from this popup/content-script context.
 import browser from './browser-polyfill';
 import { MAX_PAGE_HTML_CHARS } from './page-html';
+import { isTransientSend } from './sync-core';
 
 export interface ReadingCaptureBody {
 	url: string;
@@ -136,14 +137,29 @@ export interface ReadingSendResult {
 }
 
 /**
- * The POST itself. Runs in the background worker only (the endpoint sends no
- * CORS headers). Never logs the token.
+ * The save's request. Runs in the background worker only (the endpoint sends no
+ * CORS headers). READ-600: a save that fails with the page HTML goes once more
+ * without it, because the save matters more than its original. Safe to repeat:
+ * capture dedupes by URL.
  */
 export async function postCapture(
 	body: ReadingCaptureBody,
 	captureUrl: string,
 	token: string,
 	fetchFn: typeof fetch = fetch
+): Promise<ReadingSendResult> {
+	const result = await postOnce(body, captureUrl, token, fetchFn);
+	if (!body.html || !isTransientSend(result)) return result;
+	const { html: _html, ...rest } = body;
+	return postOnce(rest, captureUrl, token, fetchFn);
+}
+
+/** The POST itself. Never logs the token. */
+async function postOnce(
+	body: ReadingCaptureBody,
+	captureUrl: string,
+	token: string,
+	fetchFn: typeof fetch
 ): Promise<ReadingSendResult> {
 	if (!captureUrl || !token) return { ok: false, status: 401, error: 'Missing capture URL or token' };
 	try {

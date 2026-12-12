@@ -16,6 +16,8 @@
 //        -> { feed, added } | { needs_device: "<url>" } (read this link next) | { feed, already: true }
 // {base} comes from the capture URL setting: ".../api/capture" -> ".../api".
 
+import { isTransientSend } from './sync-core';
+
 export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
 export interface WaitingItem {
@@ -114,7 +116,10 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 			if (missing) return bad;
 			const t = (title ?? '').trim();
 			const p = (publisher ?? '').trim();
-			const r = await post(fetchFn, provideUrl!, token, { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}), ...(html ? { html } : {}) });
+			const body = { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}) };
+			let r = await post(fetchFn, provideUrl!, token, html ? { ...body, html } : body);
+			// READ-600: the text matters more than the page: once more without the HTML.
+			if (html && isTransientSend(r)) r = await post(fetchFn, provideUrl!, token, body);
 			return { ok: r.ok, status: r.status, outcome: r.json?.outcome, error: r.error };
 		},
 		async markUnreadable(itemId) {

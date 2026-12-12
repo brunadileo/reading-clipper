@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { cleanPageHtml, MAX_PAGE_HTML_CHARS, postPageHtml } from './page-html';
 
@@ -16,6 +17,27 @@ describe('cleanPageHtml (READ-600)', () => {
 		expect(html).toContain('alt="inline"');
 		expect(html).toContain('src="https://a.b/i.png"');
 		expect(html).toContain('rel="canonical"');
+	});
+	const PRIVATE = `<html data-user="u-77" data-theme-state='{"k":1}'><head><meta name="csrf-token" content="SECRET1"><meta property="app:session" content="SECRET2"><meta name="description" content="About rivers"><!-- SECRET3 --></head>
+		<body onload="SECRET4()"><form><input type="hidden" name="authenticity_token" value="SECRET5"><input type="email" value="SECRET6@example.com"><textarea>SECRET7</textarea><select><option value="SECRET8">SECRET9</option></select><button value="SECRET10" onclick="go('SECRET11')">Go</button></form>
+		<p data-props='{"t":"SECRET12"}' nonce="SECRET13">Text<!-- SECRET14 --> goes on</p><pre data-lang="js"><code>x</code></pre><img data-src="https://a.b/lazy.png" alt="lazy"><ol><li value="3">third</li></ol></body></html>`;
+	it('takes out session keys, form fields, comments, code and data attributes', () => {
+		const html = cleanPageHtml(parse(PRIVATE));
+		expect(html).not.toMatch(/SECRET|onclick|onload|<input|<textarea|<select|<!--|data-user|data-props|data-theme-state/);
+		expect(html).toContain('<p>Text goes on</p>');
+		expect(html).toContain('content="About rivers"');
+	});
+	it('keeps the attributes the reader looks at', () => {
+		const html = cleanPageHtml(parse(PRIVATE));
+		expect(html).toContain('data-lang="js"');
+		expect(html).toContain('data-src="https://a.b/lazy.png"');
+		expect(html).toContain('<li value="3">');
+	});
+	// GET_PAGE_TEXT_JS: the path of the sheet's script in a lazyreader checkout. Skipped without one.
+	it.skipIf(!process.env.GET_PAGE_TEXT_JS)('gives the same HTML as the iPhone sheet', () => {
+		const doc = parse(PRIVATE);
+		const sheet = new Function('document', `${readFileSync(process.env.GET_PAGE_TEXT_JS!, 'utf8')}; return new GetPageText().pageHtml();`);
+		expect(cleanPageHtml(doc)).toBe(sheet(doc));
 	});
 	it('leaves the page on screen as it was', () => {
 		const doc = parse('<body><script>x()</script><p>a</p></body>');
@@ -48,6 +70,15 @@ describe('postPageHtml (READ-600)', () => {
 		expect(html).not.toMatch(/<script|<svg|<iframe|data:/);
 		expect(html).toContain('<p>a</p>');
 		expect(html).toContain('alt="k"');
+	});
+	it('takes out form fields, comments, code and data attributes by their names too', () => {
+		const html = postPageHtml('T', `<!-- SECRET1 --><form><input type="hidden" value="SECRET2"><textarea>SECRET3</textarea><select><option>SECRET4</option></select></form>
+			<p data-attrs='{"a":"b > c SECRET5"}' onclick="x('SECRET6')" title="a data-x=1 b">One</p><img data-src="https://a.b/i.png" alt="1 > 0"><a href="https://e.com/?a=1&amp;b=2">link</a><ol><li value="3">c</li></ol>`);
+		expect(html).not.toMatch(/SECRET|<input|<textarea|<select|onclick|data-attrs|<!--/);
+		expect(html).toContain('title="a data-x=1 b">One</p>');
+		expect(html).toContain('<img data-src="https://a.b/i.png" alt="1 > 0">');
+		expect(html).toContain('<a href="https://e.com/?a=1&amp;b=2">link</a>');
+		expect(html).toContain('<li value="3">');
 	});
 	it('is empty for an empty post and over the cap', () => {
 		expect(postPageHtml('T', ' ')).toBe('');

@@ -31,6 +31,17 @@ describe('captureThroughApp (READ-383)', () => {
 		expect(send).toHaveBeenCalledTimes(2);
 		expect(send.mock.calls[1][0]).toMatchObject({ type: 'save', text: '# A', note: 'mine' });
 	});
+	it('a server error goes again without the HTML, a refused link or sign-in does not (READ-600)', async () => {
+		const page = { ...body, html: '<p>a</p>' };
+		const down = vi.fn(async (message: Record<string, unknown>) => ('html' in message ? { ok: false, error: 'Server error 546.' } : { ok: true, status: 200 }));
+		expect((await captureThroughApp(page, down)).ok).toBe(true);
+		expect(down).toHaveBeenCalledTimes(2);
+		for (const status of [400, 401]) {
+			const refused = vi.fn(async () => ({ ok: false, status, error: 'no' }));
+			expect((await captureThroughApp(page, refused)).status).toBe(status);
+			expect(refused).toHaveBeenCalledTimes(1);
+		}
+	});
 	it('passes not-connected on', async () => {
 		const answer = { ok: false, status: 401, error: 'not-connected' };
 		expect(await captureThroughApp(body, async () => answer)).toEqual(answer);

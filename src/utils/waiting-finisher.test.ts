@@ -95,6 +95,25 @@ describe('waiting-api', () => {
 		expect(endpointUrl('https://example.com/custom', 'provideText')).toBe('https://example.com/api/provideText');
 		expect(endpointUrl('not a url', 'listWaiting')).toBeNull();
 	});
+	it('provideText goes once more without the page HTML after a 5xx or no answer, never after a 4xx (READ-600)', async () => {
+		const run = async (first: number | Error) => {
+			const bodies: any[] = [];
+			const api = createWaitingApi('https://lazyreader.app/api/capture', 't', (async (_u: any, init: any) => {
+				bodies.push(JSON.parse(init.body));
+				if (bodies.length === 1 && first instanceof Error) throw first;
+				return new Response('{"ok":true}', { status: bodies.length === 1 ? first as number : 200 });
+			}) as any);
+			const r = await api.provideText('i1', 'the text', 'T', undefined, '<p>a</p>');
+			return { bodies, r };
+		};
+		for (const bad of [546, new TypeError('Failed to fetch')]) {
+			const { bodies, r } = await run(bad);
+			expect(r.ok).toBe(true);
+			expect(bodies.map((b) => 'html' in b)).toEqual([true, false]);
+			expect(bodies[1]).toEqual({ item_id: 'i1', text: 'the text', title: 'T' });
+		}
+		expect((await run(409)).bodies).toHaveLength(1);
+	});
 	it('parses items and drops broken ones', () => {
 		expect(parseWaitingItems({ items: [{ id: 'a', url: 'https://a.com', title: 'A' }, { id: 'b' }, null] }).map((i) => i.id)).toEqual(['a']);
 		expect(parseWaitingItems(undefined)).toEqual([]);

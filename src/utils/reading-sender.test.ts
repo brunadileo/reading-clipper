@@ -234,3 +234,33 @@ describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
 		expect('text_part' in buildReadingCaptureBody({ ...base, text: ' ', textPart: true })).toBe(false);
 	});
 });
+
+describe('postCapture without the page HTML (READ-600)', () => {
+	const body = { url: 'https://example.com/a', title: 'T', site_name: 'S', text: 'hello', html: '<p>hello</p>' };
+	const answers = (...list: Array<number | Error>) => vi.fn(async (_url: any, _init?: any) => {
+		const a = list.shift() ?? 200;
+		if (a instanceof Error) throw a;
+		return new Response('{}', { status: a });
+	});
+	const sentBodies = (f: ReturnType<typeof answers>) => f.mock.calls.map((c) => JSON.parse(c[1].body));
+	it.each([[546], [502], [new TypeError('Failed to fetch')]])('after %s it goes once more without it', async (bad) => {
+		const f = answers(bad as any, 200);
+		expect((await postCapture(body, 'https://lazyreader.app/api/capture', 't', f as any)).ok).toBe(true);
+		const [first, second] = sentBodies(f);
+		expect(first.html).toBe('<p>hello</p>');
+		expect(second).toEqual({ url: body.url, title: 'T', site_name: 'S', text: 'hello' });
+	});
+	it('once only, and not for an answer about the save itself', async () => {
+		const down = answers(500, 500, 200);
+		expect((await postCapture(body, 'https://lazyreader.app/api/capture', 't', down as any)).status).toBe(500);
+		expect(down).toHaveBeenCalledTimes(2);
+		for (const status of [200, 400, 401, 429]) {
+			const f = answers(status);
+			await postCapture(body, 'https://lazyreader.app/api/capture', 't', f as any);
+			expect(f, String(status)).toHaveBeenCalledTimes(1);
+		}
+		const plain = answers(500);
+		await postCapture({ ...body, html: undefined }, 'https://lazyreader.app/api/capture', 't', plain as any);
+		expect(plain).toHaveBeenCalledTimes(1);
+	});
+});

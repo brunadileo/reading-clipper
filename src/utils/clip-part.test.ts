@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { boxIsPart, fillIsPart } from './clip-part';
+import { boxIsPart, changeBox, clipBoxFill, fillIsPart, setClipBoxFill } from './clip-part';
 
 const off = { highlighterEnabled: false, highlightBehavior: 'replace-content' };
 const on = { highlighterEnabled: true, highlightBehavior: 'replace-content' };
@@ -29,5 +29,36 @@ describe('a part on purpose (READ-600)', () => {
 	it('an empty box, or one never filled, is not a part', () => {
 		expect(boxIsPart('  ', { text: 'one', part: true })).toBe(false);
 		expect(boxIsPart('one', null)).toBe(false);
+	});
+});
+
+describe('the interpreter fills the box (READ-600)', () => {
+	const answer = (box: { value: string }) => changeBox(() => box.value, () => { box.value = box.value.replace('{{"sum up"}}', 'A short answer'); });
+	it('its answers are not a part', () => {
+		const box = { value: '{{"sum up"}}\n\nThe page.' };
+		setClipBoxFill({ text: box.value, part: false });
+		answer(box);
+		expect(box.value).toContain('A short answer');
+		expect(boxIsPart(box.value, clipBoxFill())).toBe(false);
+		expect(clipBoxFill()?.answered).toBe(true);
+		box.value = 'A short answer';
+		expect(boxIsPart(box.value, clipBoxFill())).toBe(true);
+	});
+	it('an edit made before the answers is still a part, and so is a selection', () => {
+		const box = { value: '{{"sum up"}}\n\nThe page.' };
+		setClipBoxFill({ text: box.value, part: false });
+		box.value = '{{"sum up"}}';
+		answer(box);
+		expect(boxIsPart(box.value, clipBoxFill())).toBe(true);
+		const picked = { value: '{{"sum up"}}\n\nPicked.' };
+		setClipBoxFill({ text: picked.value, part: true });
+		answer(picked);
+		expect(boxIsPart(picked.value, clipBoxFill())).toBe(true);
+	});
+	it('a box with no prompt in it is not marked', () => {
+		const box = { value: 'The page.' };
+		setClipBoxFill({ text: box.value, part: false });
+		answer(box);
+		expect(clipBoxFill()?.answered).toBeUndefined();
 	});
 });

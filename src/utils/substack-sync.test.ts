@@ -166,14 +166,13 @@ describe('runSubstackSync', () => {
 		expect(sleeps).toContain(3000);
 	});
 
-	it('sends the post as a page beside the text, on a retry too (READ-600)', async () => {
+	it('sends the post as a page beside the text, and a retry without it (READ-600)', async () => {
 		const { deps, sent } = makeDeps({ route: pagedRoute(1), store: enabled(), sends: [{ ok: false, status: 520 }, { ok: true, status: 200 }] });
 		await runSubstackSync(deps, 'manual');
 		expect(sent).toHaveLength(2);
-		for (const s of sent) {
-			expect(s.text).toContain('word');
-			expect(s.html).toContain('<h1>T0</h1><p>word ');
-		}
+		for (const s of sent) expect(s.text).toContain('word');
+		expect(sent[0].html).toContain('<h1>T0</h1><p>word ');
+		expect('html' in sent[1]).toBe(false);
 	});
 
 	it('a free preview of a paid post goes without HTML (READ-600)', async () => {
