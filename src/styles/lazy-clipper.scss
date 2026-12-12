@@ -270,3 +270,22 @@
 		border-radius: var(--radius-btn);
 	}
 }
+
+// READ-602: the token is masked without type="password", which would make the browser offer to save it.
+.lr-secret-row {
+	display: flex;
+	gap: 8px;
+	.lr-input {
+		flex: 1;
+		min-width: 0;
+	}
+	.lr-btn {
+		flex: none;
+	}
+}
+.lr-secret {
+	-webkit-text-security: disc;
+}
+.lr-secret.is-shown {
+	-webkit-text-security: none;
+}

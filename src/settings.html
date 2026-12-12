@@ -46,7 +46,11 @@
 							</div>
 							<div class="lr-field">
 								<label class="lr-label" for="reading-token-input">Token</label>
-								<input type="password" class="lr-input" id="reading-token-input" autocomplete="off" spellcheck="false" placeholder="None yet" />
+								<!-- READ-602: not type="password", so no browser offers to save it. .lr-secret draws the dots. -->
+								<div class="lr-secret-row">
+									<input type="text" class="lr-input lr-secret" id="reading-token-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="None yet" data-1p-ignore data-lpignore="true" data-bwignore />
+									<button type="button" class="lr-btn lr-btn-secondary" id="reading-token-eye" aria-label="Show token" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+								</div>
 								<span class="lr-help">Filled in when you connect. You can also paste the token from Lazy Reader Settings.</span>
 							</div>
 							<button type="button" class="lr-btn lr-btn-secondary" id="reading-reset-default">Reset to default</button>
@@ -55,7 +59,7 @@
 
 					<section id="sync-section" class="settings-section lr-pane">
 						<h2 class="lr-h2">Sync</h2>
-						<p class="lr-sub">Brings posts you saved on other sites into Lazy Reader, using your own logins in this Chrome. Your logins never reach Lazy Reader.</p>
+						<p class="lr-sub">Brings posts you saved on other sites into Lazy Reader, using your own logins in this browser. Your logins never reach Lazy Reader.</p>
 						<div class="lr-sched sync-service" data-service="schedule">
 							<div class="lr-field">
 								<label class="lr-label" for="sync-frequency">How often</label>
@@ -69,7 +73,7 @@
 							</div>
 							<button class="lr-btn lr-btn-secondary" id="sync-all-now" type="button">Sync now</button>
 						</div>
-						<p class="lr-help lr-tight" id="sync-frequency-hint">Runs while Chrome is open. If Chrome was closed when a sync was due, it runs once when you come back.</p>
+						<p class="lr-help lr-tight" id="sync-frequency-hint">Runs while this browser is open. If it was closed when a sync was due, it runs once when you come back.</p>
 						<div class="lr-card lr-status">
 							<span class="lr-dot" id="sync-pip"></span>
 							<div class="lr-row-body"><div class="lr-row-title" id="sync-schedule-status" role="status">No sync yet.</div></div>
@@ -78,7 +82,7 @@
 						<p class="lr-help lr-tight">One after the other, never at the same time.</p>
 						<div class="lr-card lr-list lr-group">
 							<div class="lr-row sync-service" data-service="substack">
-								<span class="lr-row-lead lr-num">1</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Substack <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Your newest saves, every sync. The first run takes your newest 100.</div>
@@ -91,7 +95,7 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-substack-toggle" role="switch" aria-label="Substack sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="instagram">
-								<span class="lr-row-lead lr-num">2</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Instagram <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Saved posts, at most once an hour. A collection's name becomes a tag when Instagram gives it. Instagram can restrict accounts that use automated tools, so turn it on at your own risk. Needs your SociaVault key in Lazy Reader Settings.</div>
@@ -104,7 +108,7 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-instagram-toggle" role="switch" aria-label="Instagram sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="medium">
-								<span class="lr-row-lead lr-num">3</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Medium <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Your Reading list and your own lists, read in your signed-in browser. Only when you press a button, never on the timer. Each article is read here and sent with its text. Medium has no official way to do this and its terms limit browser add-ons, so turn it on at your own risk.</div>
@@ -117,10 +121,10 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-medium-toggle" role="switch" aria-label="Medium sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="finish">
-								<span class="lr-row-lead lr-num" id="finish-num">4</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Finish waiting articles</div>
-									<div class="lr-row-sub">Reads paywalled saves with your own login, with nothing on screen. Runs last, so it also picks up what the steps above just saved. Chrome asks once for access to the sites you save from.</div>
+									<div class="lr-row-sub">Reads paywalled saves with your own login, with nothing on screen. Runs last, so it also picks up what the steps above just saved. The clipper asks once for access to the sites you save from.</div>
 									<div class="lr-row-sub" id="finish-status" role="status">Off</div>
 									<div class="lr-row-sub" id="finish-instant" role="status"></div>
 									<div class="lr-row-actions">
@@ -131,10 +135,10 @@
 								<div class="checkbox-container"><input type="checkbox" id="finish-toggle" role="switch" aria-label="Finish waiting articles" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="youtube">
-								<span class="lr-row-lead lr-num" id="youtube-num">5</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">YouTube <span class="lr-pill lr-pill-neutral">Experimental</span></div>
-									<div class="lr-row-sub">Saves videos from Watch later and one playlist you choose. Only the video links, and the transcripts Chrome could read, go to Lazy Reader. Read only: your lists are never changed. Chrome asks to read your YouTube sign-in cookie once, so YouTube accepts the request for the next pages of a long list. The cookie stays in this browser. YouTube has no official way to do this, so it can stop working without notice.</div>
+									<div class="lr-row-sub">Saves videos from Watch later and one playlist you choose. Only the video links, and the transcripts this browser could read, go to Lazy Reader. Read only: your lists are never changed. The clipper asks once to read your YouTube sign-in cookie, so YouTube accepts the request for the next pages of a long list. The cookie stays in this browser. YouTube has no official way to do this, so it can stop working without notice.</div>
 									<div class="lr-row-sub" id="sync-youtube-status" role="status">Off</div>
 									<div class="lr-yt-extras" id="sync-youtube-extras" hidden>
 										<div class="lr-row lr-yt-sub">
@@ -160,7 +164,7 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-youtube-toggle" role="switch" aria-label="YouTube sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="reddit">
-								<span class="lr-row-lead lr-num">6</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Reddit <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Your saved posts and comments, with their text. The first run takes your newest 100. Reddit shows at most about 1,000 saved items.</div>
@@ -173,10 +177,10 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-reddit-toggle" role="switch" aria-label="Reddit sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="x">
-								<span class="lr-row-lead lr-num">7</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">X <span class="lr-pill lr-pill-neutral">Experimental</span></div>
-									<div class="lr-row-sub">Your bookmarks, with the post's text. A bookmark folder's name becomes a tag. Chrome asks to read X's cookies once, for the check value X's own page sends with every request. It stays in this browser. X can restrict accounts that use automated tools, so turn it on at your own risk.</div>
+									<div class="lr-row-sub">Your bookmarks, with the post's text. A bookmark folder's name becomes a tag. The clipper asks once to read X's cookies, for the check value X's own page sends with every request. It stays in this browser. X can restrict accounts that use automated tools, so turn it on at your own risk.</div>
 									<div class="lr-row-sub" id="sync-x-status" role="status">Off</div>
 									<div class="lr-yt-extras" id="sync-x-extras" hidden>
 										<div class="lr-row lr-yt-sub">
@@ -196,7 +200,7 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-x-toggle" role="switch" aria-label="X sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="threads">
-								<span class="lr-row-lead lr-num">8</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">Threads <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Your saved posts, with their text. Your newest saves come from the Saved page itself. Older ones use a request that Threads changes often, so Load older can stop working.</div>
@@ -209,10 +213,10 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-threads-toggle" role="switch" aria-label="Threads sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="linkedin">
-								<span class="lr-row-lead lr-num">9</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">LinkedIn <span class="lr-pill lr-pill-neutral">Experimental</span></div>
-									<div class="lr-row-sub">Your saved posts, with their text. Only when you press a button, never on the timer. Chrome asks to read LinkedIn's cookies once, for the check value LinkedIn's own page sends. It stays in this browser. LinkedIn's terms limit automated tools, so turn it on at your own risk.</div>
+									<div class="lr-row-sub">Your saved posts, with their text. Only when you press a button, never on the timer. The clipper asks once to read LinkedIn's cookies, for the check value LinkedIn's own page sends. It stays in this browser. LinkedIn's terms limit automated tools, so turn it on at your own risk.</div>
 									<div class="lr-row-sub" id="sync-linkedin-status" role="status">Off</div>
 									<div class="lr-row-actions">
 										<button class="lr-btn lr-btn-secondary" id="sync-linkedin-run" type="button" hidden>Sync</button>
@@ -222,7 +226,7 @@
 								<div class="checkbox-container"><input type="checkbox" id="sync-linkedin-toggle" role="switch" aria-label="LinkedIn sync" /></div>
 							</div>
 							<div class="lr-row sync-service" data-service="tiktok">
-								<span class="lr-row-lead lr-num">10</span>
+								<span class="lr-row-lead lr-num"></span>
 								<div class="lr-row-body">
 									<div class="lr-row-title">TikTok <span class="lr-pill lr-pill-neutral">Experimental</span></div>
 									<div class="lr-row-sub">Your Favorites and your collections, as links. A collection's name becomes a tag. Lazy Reader reads each video's caption and speech. TikTok may refuse the clipper's requests; the row says so when it does.</div>
@@ -242,15 +246,15 @@
 						<h2 class="lr-h2">Shortcuts</h2>
 						<p class="lr-sub">Keyboard shortcuts for the clipper.</p>
 						<div class="lr-card lr-list lr-group" id="keyboard-shortcuts-list"></div>
-						<button type="button" class="lr-btn lr-btn-secondary" id="shortcuts-change">Change in Chrome</button>
-						<p class="lr-help" id="shortcuts-hint">Opens chrome://extensions/shortcuts, where Chrome keeps every extension's keys.</p>
+						<button type="button" class="lr-btn lr-btn-secondary" id="shortcuts-change">Change shortcuts</button>
+						<p class="lr-help" id="shortcuts-hint"></p>
 					</section>
 
 					<section id="about-section" class="settings-section lr-pane">
 						<h2 class="lr-h2">About</h2>
 						<p class="lr-sub">Lazy Reader Clipper, version <span id="version-number"></span>.</p>
 						<div class="lr-card lr-list lr-group">
-							<a class="lr-row lr-link" href="https://claude.ai/artifact/4bmMro9byWYAhX9HdmYwTM" target="_blank" rel="noopener"><div class="lr-row-body"><div class="lr-row-title">How the clipper works</div><div class="lr-row-sub">The setup guide, Chrome clipper tab.</div></div><span class="lr-row-trail">›</span></a>
+							<a class="lr-row lr-link" href="https://claude.ai/artifact/4bmMro9byWYAhX9HdmYwTM" target="_blank" rel="noopener"><div class="lr-row-body"><div class="lr-row-title">How the clipper works</div><div class="lr-row-sub">The setup guide for the clipper.</div></div><span class="lr-row-trail">›</span></a>
 							<a class="lr-row lr-link" href="https://lazyreader.app/privacy" target="_blank" rel="noopener"><div class="lr-row-body"><div class="lr-row-title">Lazy Reader privacy</div><div class="lr-row-sub">What the clipper reads and what it sends.</div></div><span class="lr-row-trail">›</span></a>
 						</div>
 						<p class="lr-help">Built on Obsidian Web Clipper (MIT License, Copyright 2024 Obsidian). Not affiliated with or endorsed by Obsidian.</p>

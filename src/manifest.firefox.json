@@ -12,7 +12,12 @@
 		"storage",
 		"scripting",
 		"webRequest",
-		"webRequestBlocking"
+		"webRequestBlocking",
+		"alarms",
+		"idle"
+	],
+	"optional_permissions": [
+		"cookies"
 	],
 	"host_permissions": [
 		"<all_urls>",
@@ -91,13 +96,13 @@
 	"browser_specific_settings": {
 		"gecko": {
 			"id": "clipper@lazyreader.app",
-			"strict_min_version": "113.0",
+			"strict_min_version": "114.0",
 			"data_collection_permissions": {
 				"required": ["none"]
 			}
 		},
 		"gecko_android": {
-			"strict_min_version": "113.0",
+			"strict_min_version": "114.0",
 			"data_collection_permissions": {
 				"required": ["none"]
 			}
