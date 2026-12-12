@@ -30,3 +30,11 @@ export function shortcutsChange(browserName: string): { button: string; hint: st
 	if (!page) return null;
 	return { button: `Change in ${page.name}`, hint: `Opens ${page.url}, where ${page.name} keeps every extension's keys.`, url: page.url };
 }
+
+/** Phones have no keyboard shortcuts to change: the section and its menu entry go. */
+export function hideShortcutsOnMobile(browserName: string, doc: Document = document): boolean {
+	if (browserName !== 'firefox-mobile' && browserName !== 'mobile-safari') return false;
+	doc.querySelectorAll<HTMLElement>('#sidebar li[data-section="shortcuts"], #shortcuts-section')
+		.forEach((el) => el.style.setProperty('display', 'none'));
+	return true;
+}

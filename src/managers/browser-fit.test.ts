@@ -5,7 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { shortcutsChange } from '../utils/shortcut-display';
+import { hideShortcutsOnMobile, shortcutsChange } from '../utils/shortcut-display';
+import { canFinishArticles } from '../utils/reading-token';
 
 const h = vi.hoisted(() => ({ manifest: {} as any }));
 vi.mock('../utils/browser-polyfill', () => ({
@@ -92,7 +93,7 @@ describe('wording per browser', () => {
 describe('token field', () => {
 	beforeEach(() => open('firefox'));
 	it('is not a password field, so no browser offers to save it', () => {
-		expect(document.querySelector('input[type="password"]:not(#settings-container input)')).toBeNull();
+		expect(document.querySelector('input[type="password"]')).toBeNull();
 		expect((document.getElementById('reading-token-input') as HTMLInputElement).type).toBe('text');
 	});
 	it('stays masked until the eye is pressed', () => {
@@ -113,5 +114,25 @@ describe('Firefox manifest has what the Sync rows ask for', () => {
 		const { PERMISSIONS } = await import('../utils/sync-origins');
 		expect(manifest.permissions).toContain('alarms');
 		for (const wanted of Object.values(PERMISSIONS).flat()) expect(manifest.optional_permissions).toContain(wanted);
+	});
+});
+
+describe('what each build tells lazyreader.app and Firefox', () => {
+	it('only a build with the offscreen document says it can finish articles', () => {
+		const can = Object.fromEntries(Object.entries(BUILDS).map(([build, env]) => [build, canFinishArticles(shipped(env).manifest)]));
+		expect(can).toEqual({ chrome: true, store: true, firefox: false, safari: false });
+	});
+	it('Firefox declares the data it sends, on versions that show the consent screen', () => {
+		const { gecko, gecko_android } = shipped(BUILDS.firefox).manifest.browser_specific_settings;
+		for (const g of [gecko, gecko_android]) expect(g.data_collection_permissions.required).toEqual(['websiteContent', 'browsingActivity', 'authenticationInfo']);
+		expect([gecko.strict_min_version, gecko_android.strict_min_version]).toEqual(['140.0', '142.0']);
+	});
+	it('phones get no Shortcuts section', () => {
+		const html = shipped(BUILDS.firefox).html!;
+		for (const [browser, hidden] of [['firefox-mobile', true], ['mobile-safari', true], ['firefox', false], ['chrome', false]] as const) {
+			const doc = new DOMParser().parseFromString(html, 'text/html');
+			expect(hideShortcutsOnMobile(browser, doc)).toBe(hidden);
+			expect(doc.getElementById('shortcuts-section')!.style.display).toBe(hidden ? 'none' : '');
+		}
 	});
 });
