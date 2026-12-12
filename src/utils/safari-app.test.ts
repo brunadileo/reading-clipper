@@ -18,9 +18,9 @@ describe('captureThroughApp (READ-383)', () => {
 	});
 	it('hands over the page HTML and the part flag (READ-600)', async () => {
 		const send = vi.fn(async (_message: Record<string, unknown>) => ({ ok: true }));
-		await captureThroughApp({ ...body, html: '<p>a</p>', text_part: true }, send);
+		await captureThroughApp({ ...body, html: '<p>a</p>', html_cleaned: 1, text_part: true }, send);
 		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0][0]).toMatchObject({ html: '<p>a</p>', textPart: true, text: '# A' });
+		expect(send.mock.calls[0][0]).toMatchObject({ html: '<p>a</p>', htmlCleaned: 1, textPart: true, text: '# A' });
 	});
 	it('a message Safari refuses goes again without the HTML (READ-600)', async () => {
 		const send = vi.fn(async (message: Record<string, unknown>) => {

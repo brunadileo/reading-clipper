@@ -32,7 +32,7 @@ export async function captureThroughApp(body: ReadingCaptureBody, send: NativeSe
 		// gives a server error no status; a link it refuses (400) or a missing sign-in (401) has one.
 		let reply: ReadingSendResult | undefined | null;
 		if (body.html) {
-			reply = await send({ ...message, html: body.html }).catch(() => undefined) as ReadingSendResult | undefined | null;
+			reply = await send({ ...message, html: body.html, htmlCleaned: body.html_cleaned }).catch(() => undefined) as ReadingSendResult | undefined | null;
 			if (!reply || typeof reply.ok !== 'boolean' || isTransientSend(reply)) reply = await send(message) as ReadingSendResult | undefined | null;
 		} else {
 			reply = await send(message) as ReadingSendResult | undefined | null;

@@ -4,7 +4,7 @@
 //        code is 'needs_text' (an article) 'needs_transcript' (a YouTube video, READ-38) or
 //        'needs_feed' (READ-414, a followed site's feed the server cannot open);
 //        a server that predates it sends no code, read as 'needs_text'.
-//   POST {base}/provideText  x-reader-token, { item_id, text, title?, publisher?, html? } | { item_id, outcome: 'unreadable' }
+//   POST {base}/provideText  x-reader-token, { item_id, text, title?, publisher?, html?, html_cleaned? } | { item_id, outcome: 'unreadable' }
 //        title (READ-249) is sent only when the clipper read a real one from the page; the
 //        server keeps an existing real title and uses this one only when the item has none.
 //        READ-357: YouTube transcripts send the video's title and, as publisher, the channel;
@@ -117,7 +117,7 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 			const t = (title ?? '').trim();
 			const p = (publisher ?? '').trim();
 			const body = { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}) };
-			let r = await post(fetchFn, provideUrl!, token, html ? { ...body, html } : body);
+			let r = await post(fetchFn, provideUrl!, token, html ? { ...body, html, html_cleaned: 1 } : body);
 			// READ-600: the text matters more than the page: once more without the HTML.
 			if (html && isTransientSend(r)) r = await post(fetchFn, provideUrl!, token, body);
 			return { ok: r.ok, status: r.status, outcome: r.json?.outcome, error: r.error };

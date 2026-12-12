@@ -110,6 +110,7 @@ describe('waiting-api', () => {
 			const { bodies, r } = await run(bad);
 			expect(r.ok).toBe(true);
 			expect(bodies.map((b) => 'html' in b)).toEqual([true, false]);
+			expect(bodies[0].html_cleaned).toBe(1);
 			expect(bodies[1]).toEqual({ item_id: 'i1', text: 'the text', title: 'T' });
 		}
 		expect((await run(409)).bodies).toHaveLength(1);

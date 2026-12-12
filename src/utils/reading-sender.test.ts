@@ -219,6 +219,7 @@ describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
 	it('sends the page HTML beside the text', () => {
 		const body = buildReadingCaptureBody({ ...base, html: '<html><body>hello</body></html>' });
 		expect(body.html).toBe('<html><body>hello</body></html>');
+		expect(body.html_cleaned).toBe(1);
 		expect(body.text).toBe('hello');
 	});
 	it('over the cap or empty: no html, the save still has its text', () => {
@@ -226,6 +227,7 @@ describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
 		expect('html' in big).toBe(false);
 		expect(big.text).toBe('hello');
 		expect('html' in buildReadingCaptureBody({ ...base, html: '' })).toBe(false);
+		expect('html_cleaned' in big || 'html_cleaned' in buildReadingCaptureBody(base)).toBe(false);
 		expect('html' in buildReadingCaptureBody(base)).toBe(false);
 	});
 	it('says text_part only for a part, and only with text', () => {
@@ -236,7 +238,7 @@ describe('buildReadingCaptureBody page HTML and part (READ-600)', () => {
 });
 
 describe('postCapture without the page HTML (READ-600)', () => {
-	const body = { url: 'https://example.com/a', title: 'T', site_name: 'S', text: 'hello', html: '<p>hello</p>' };
+	const body = { url: 'https://example.com/a', title: 'T', site_name: 'S', text: 'hello', html: '<p>hello</p>', html_cleaned: 1 as const };
 	const answers = (...list: Array<number | Error>) => vi.fn(async (_url: any, _init?: any) => {
 		const a = list.shift() ?? 200;
 		if (a instanceof Error) throw a;
@@ -247,7 +249,7 @@ describe('postCapture without the page HTML (READ-600)', () => {
 		const f = answers(bad as any, 200);
 		expect((await postCapture(body, 'https://lazyreader.app/api/capture', 't', f as any)).ok).toBe(true);
 		const [first, second] = sentBodies(f);
-		expect(first.html).toBe('<p>hello</p>');
+		expect(first).toMatchObject({ html: '<p>hello</p>', html_cleaned: 1 });
 		expect(second).toEqual({ url: body.url, title: 'T', site_name: 'S', text: 'hello' });
 	});
 	it('once only, and not for an answer about the save itself', async () => {

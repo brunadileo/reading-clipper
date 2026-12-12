@@ -26,6 +26,8 @@ export interface ReadingCaptureBody {
 	// READ-600: the page's cleaned HTML (page-html.ts). The server keeps it as the save's original. Left out when
 	// empty or over the cap.
 	html?: string;
+	// Always beside html: says page-html.ts cleaned it. The server keeps no page without it.
+	html_cleaned?: 1;
 	// READ-600: true when the reader cut or edited the text, which the server then keeps as it is.
 	text_part?: true;
 }
@@ -124,7 +126,10 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 		body.text = fitReadingText(text);
 		if (params.textPart) body.text_part = true;
 	}
-	if (params.html && params.html.length <= MAX_PAGE_HTML_CHARS) body.html = params.html;
+	if (params.html && params.html.length <= MAX_PAGE_HTML_CHARS) {
+		body.html = params.html;
+		body.html_cleaned = 1;
+	}
 
 	return body;
 }
@@ -150,7 +155,7 @@ export async function postCapture(
 ): Promise<ReadingSendResult> {
 	const result = await postOnce(body, captureUrl, token, fetchFn);
 	if (!body.html || !isTransientSend(result)) return result;
-	const { html: _html, ...rest } = body;
+	const { html: _html, html_cleaned: _cleaned, ...rest } = body;
 	return postOnce(rest, captureUrl, token, fetchFn);
 }
 
