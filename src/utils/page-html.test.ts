@@ -20,12 +20,15 @@ describe('cleanPageHtml (READ-600)', () => {
 	});
 	const PRIVATE = `<html data-user="u-77" data-theme-state='{"k":1}'><head><meta name="csrf-token" content="SECRET1"><meta property="app:session" content="SECRET2"><meta name="description" content="About rivers"><!-- SECRET3 --></head>
 		<body onload="SECRET4()"><form><input type="hidden" name="authenticity_token" value="SECRET5"><input type="email" value="SECRET6@example.com"><textarea>SECRET7</textarea><select><option value="SECRET8">SECRET9</option></select><button value="SECRET10" onclick="go('SECRET11')">Go</button></form>
-		<p data-props='{"t":"SECRET12"}' nonce="SECRET13">Text<!-- SECRET14 --> goes on</p><pre data-lang="js"><code>x</code></pre><img data-src="https://a.b/lazy.png" alt="lazy"><ol><li value="3">third</li></ol></body></html>`;
+		<p data-props='{"t":"SECRET12"}' nonce="SECRET13">Text<!-- SECRET14 --> goes on</p><pre data-lang="js"><code>x</code></pre><img data-src="https://a.b/lazy.png" alt="lazy"><ol><li value="3">third</li></ol>
+		<div contenteditable="true" role="textbox"><p>SECRET15 draft</p></div><div contenteditable="" role="textbox">SECRET16</div><div contenteditable="true"><p>An editable article</p></div><div contenteditable="false" role="textbox">Read only</div></body></html>`;
 	it('takes out session keys, form fields, comments, code and data attributes', () => {
 		const html = cleanPageHtml(parse(PRIVATE));
 		expect(html).not.toMatch(/SECRET|onclick|onload|<input|<textarea|<select|<!--|data-user|data-props|data-theme-state/);
 		expect(html).toContain('<p>Text goes on</p>');
 		expect(html).toContain('content="About rivers"');
+		expect(html).toContain('An editable article');
+		expect(html).toContain('Read only');
 	});
 	it('keeps the attributes the reader looks at', () => {
 		const html = cleanPageHtml(parse(PRIVATE));

@@ -6,7 +6,9 @@
 export const MAX_PAGE_HTML_CHARS = 2_000_000;
 
 // Form fields go too: they hold what the reader typed, and hidden ones hold the site's session keys.
-const DROP = 'script, style, svg, noscript, iframe, template, link[rel~=stylesheet], input, textarea, select, option';
+const DROP = 'script, style, svg, noscript, iframe, template, link[rel~=stylesheet], input, textarea, select, option, ' +
+	// A rich text box holds a draft. Not every contenteditable: some sites show their article in one.
+	'[contenteditable]:not([contenteditable=false])[role=textbox]';
 // A meta tag with one of these in its name is a key of the reader's session, not about the page.
 const SECRET_NAME = /csrf|xsrf|token|nonce|session/i;
 const META_NAMES = ['name', 'property', 'itemprop', 'http-equiv', 'id'];
