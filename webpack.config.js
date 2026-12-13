@@ -37,16 +37,17 @@ module.exports = (env, argv) => {
 	const isFirefox = env.BROWSER === 'firefox';
 	const isSafari = env.BROWSER === 'safari';
 	const isProduction = argv.mode === 'production';
-	// READ-48: STORE=1 builds the Chrome Web Store package (trimmed manifest, no
-	// key, no source maps, own zip name). The default build stays as it is.
-	const isStore = !!env.STORE && !isFirefox && !isSafari;
+	// READ-48: STORE=1 builds the store package (Chrome Web Store and Edge, or
+	// Firefox Add-ons with BROWSER=firefox): trimmed manifest, no key, no source
+	// maps, own zip name. The default build stays as it is.
+	const isStore = !!env.STORE && !isSafari;
 	// READ-383: the Safari build ships inside the Lazy Reader app. It saves pages
 	// only, like the store build, and leaves out the files it never opens.
 	const pageSaveOnly = isStore || isSafari;
 
 	const getOutputDir = () => {
 		if (isProduction) {
-			if (isStore) return 'dist_store';
+			if (isStore) return isFirefox ? 'dist_firefox_store' : 'dist_store';
 			return isFirefox ? 'dist_firefox' : (isSafari ? 'dist_safari' : 'dist');
 		} else {
 			return isFirefox ? 'dev_firefox' : (isSafari ? 'dev_safari' : 'dev');
@@ -180,7 +181,7 @@ module.exports = (env, argv) => {
 			new CopyPlugin({
 				patterns: [
 					{ 
-						from: isFirefox ? "src/manifest.firefox.json" : 
+						from: isFirefox ? (isStore ? "src/manifest.firefox.store.json" : "src/manifest.firefox.json") :
 							  (isSafari ? "src/manifest.safari.json" : (isStore ? "src/manifest.store.json" : "src/manifest.chrome.json")), 
 						to: "manifest.json" 
 					},
@@ -231,7 +232,7 @@ module.exports = (env, argv) => {
 				new ZipPlugin({
 					path: path.resolve(__dirname, 'builds'),
 					filename: isStore
-						? `lazyreader-clipper-${package.version}-chrome.zip`
+						? `lazyreader-clipper-${package.version}-${browserName}.zip`
 						: `lazyreader-clipper-${package.version}-${browserName}-local.zip`,
 				})
 			] : [])

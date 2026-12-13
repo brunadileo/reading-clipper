@@ -1,0 +1,89 @@
+{
+	"manifest_version": 3,
+	"default_locale": "en",
+	"name": "Lazy Reader: Read Later Clipper with AI Summaries",
+	"short_name": "Lazy Reader Clipper",
+	"homepage_url": "https://lazyreader.app",
+	"version": "1.17.0",
+	"description": "Save pages in one click, including paywalled ones you're signed in to. A summary arrives a minute later.",
+	"permissions": [
+		"activeTab",
+		"contextMenus",
+		"storage",
+		"scripting",
+		"alarms",
+		"idle"
+	],
+	"host_permissions": [
+		"https://lazyreader.app/*"
+	],
+	"optional_host_permissions": [
+		"https://substack.com/*",
+		"https://*.substack.com/*"
+	],
+	"action": {
+		"default_popup": "popup.html",
+		"default_icon": {
+			"16": "icons/icon16.png",
+			"32": "icons/icon32.png",
+			"48": "icons/icon48.png",
+			"128": "icons/icon128.png"
+		}
+	},
+	"options_ui": {
+		"page": "settings.html",
+		"open_in_tab": true
+	},
+	"icons": {
+		"16": "icons/icon16.png",
+		"32": "icons/icon32.png",
+		"48": "icons/icon48.png",
+		"128": "icons/icon128.png"
+	},
+	"background": {
+		"scripts": ["background.js"]
+	},
+	"content_scripts": [
+		{
+			"matches": ["https://lazyreader.app/*"],
+			"js": ["lazyreader-relay.js"],
+			"run_at": "document_start"
+		}
+	],
+	"web_accessible_resources": [
+		{
+			"resources": ["flatten-shadow-dom.js"],
+			"matches": ["http://*/*", "https://*/*"]
+		}
+	],
+	"content_security_policy": {
+		"extension_pages": "script-src 'self'; object-src 'self'"
+	},
+	"commands": {
+		"_execute_action": {
+			"description": "__MSG_commandOpenClipper__"
+		},
+		"quick_clip": {
+			"suggested_key": {
+				"default": "Alt+Shift+O",
+				"mac": "Alt+Shift+O"
+			},
+			"description": "__MSG_commandQuickClip__"
+		}
+	},
+	"browser_specific_settings": {
+		"gecko": {
+			"id": "clipper@lazyreader.app",
+			"strict_min_version": "140.0",
+			"data_collection_permissions": {
+				"required": ["websiteContent", "browsingActivity", "authenticationInfo"]
+			}
+		},
+		"gecko_android": {
+			"strict_min_version": "142.0",
+			"data_collection_permissions": {
+				"required": ["websiteContent", "browsingActivity", "authenticationInfo"]
+			}
+		}
+	}
+}

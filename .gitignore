@@ -13,6 +13,7 @@ dist/
 dist_firefox/
 dist_safari/
 dist_store/
+dist_firefox_store/
 builds/
 changelogs/
 assets/shared

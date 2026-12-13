@@ -80,6 +80,12 @@ If you want to run the extension permanently you can do so with the Nightly or D
 
 For Safari: `npm run build:safari` makes the web part of the extension that ships inside the Lazy Reader app. It saves the open page only and has no sign-in of its own: the app saves the page with its own code (`src/utils/safari-app.ts`). The Xcode target, and the script that copies `dist_safari` into it, live in the lazyreader repo (`mobile/ios/App/SafariExtension`, `mobile/scripts/sync-safari-extension.sh`). The `xcode/` folder here is the upstream Obsidian app and is not used.
 
+### Store builds
+
+The store packages save pages and carry none of the experimental syncs. `npm run build:store` makes the Chrome Web Store and Edge zip, `npm run build:firefox:store` the Firefox Add-ons zip (`dist_firefox_store/`, zip in `builds/`). `npm run check:store` builds both and checks them.
+
+To reproduce the Firefox Add-ons package from its source zip (Node 26.14.0, npm 11.21.3): `npm ci && npm run build:firefox:store`.
+
 ### Run tests
 
 ```

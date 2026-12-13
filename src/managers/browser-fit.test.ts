@@ -20,7 +20,7 @@ vi.mock('../utils/browser-polyfill', () => ({
 
 const root = resolve(__dirname, '../..');
 const config = createRequire(__filename)(resolve(root, 'webpack.config.js'));
-const BUILDS = { chrome: { BROWSER: 'chrome' }, store: { BROWSER: 'chrome', STORE: '1' }, firefox: { BROWSER: 'firefox' }, safari: { BROWSER: 'safari' } };
+const BUILDS = { chrome: { BROWSER: 'chrome' }, store: { BROWSER: 'chrome', STORE: '1' }, firefox: { BROWSER: 'firefox' }, firefoxStore: { BROWSER: 'firefox', STORE: '1' }, safari: { BROWSER: 'safari' } };
 
 function shipped(env: Record<string, string>) {
 	const [main] = config(env, { mode: 'production' });
@@ -39,7 +39,7 @@ async function open(build: keyof typeof BUILDS) {
 	document.body.innerHTML = new DOMParser().parseFromString(html!, 'text/html').body.innerHTML;
 	const offscreen = manifest.permissions.includes('offscreen');
 	vi.stubGlobal('chrome', { runtime: { getManifest: () => manifest }, ...(offscreen ? { offscreen: {} } : {}) });
-	vi.stubGlobal('STORE_BUILD', build === 'store');
+	vi.stubGlobal('STORE_BUILD', 'STORE' in BUILDS[build]);
 	vi.resetModules();
 	(await import('./sync-settings')).initializeSyncSettings();
 	(await import('./finish-settings')).initializeFinishSettings();
@@ -59,6 +59,7 @@ describe('row numbers per build', () => {
 		chrome: ['substack', 'instagram', 'medium', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
 		store: ['substack', 'finish'],
 		firefox: ['substack', 'instagram', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
+		firefoxStore: ['substack'],
 	} as const;
 	for (const [build, names] of Object.entries(expected)) {
 		it(`${build}: shown rows are numbered 1 to ${names.length}`, async () => {
@@ -72,7 +73,7 @@ describe('row numbers per build', () => {
 });
 
 describe('wording per browser', () => {
-	for (const build of ['chrome', 'store', 'firefox'] as const) {
+	for (const build of ['chrome', 'store', 'firefox', 'firefoxStore'] as const) {
 		it(`${build}: the Settings page names no browser`, async () => {
 			await open(build);
 			expect(document.body.textContent).not.toMatch(/Chrome|Firefox|Safari|\bEdge\b/);
@@ -120,12 +121,21 @@ describe('Firefox manifest has what the Sync rows ask for', () => {
 describe('what each build tells lazyreader.app and Firefox', () => {
 	it('only a build with the offscreen document says it can finish articles', () => {
 		const can = Object.fromEntries(Object.entries(BUILDS).map(([build, env]) => [build, canFinishArticles(shipped(env).manifest)]));
-		expect(can).toEqual({ chrome: true, store: true, firefox: false, safari: false });
+		expect(can).toEqual({ chrome: true, store: true, firefox: false, firefoxStore: false, safari: false });
 	});
 	it('Firefox declares the data it sends, on versions that show the consent screen', () => {
-		const { gecko, gecko_android } = shipped(BUILDS.firefox).manifest.browser_specific_settings;
-		for (const g of [gecko, gecko_android]) expect(g.data_collection_permissions.required).toEqual(['websiteContent', 'browsingActivity', 'authenticationInfo']);
-		expect([gecko.strict_min_version, gecko_android.strict_min_version]).toEqual(['140.0', '142.0']);
+		for (const build of [BUILDS.firefox, BUILDS.firefoxStore]) {
+			const { gecko, gecko_android } = shipped(build).manifest.browser_specific_settings;
+			for (const g of [gecko, gecko_android]) expect(g.data_collection_permissions.required).toEqual(['websiteContent', 'browsingActivity', 'authenticationInfo']);
+			expect([gecko.strict_min_version, gecko_android.strict_min_version]).toEqual(['140.0', '142.0']);
+		}
+	});
+	it('the Firefox Add-ons build asks for no cookies and no site access beyond Substack', () => {
+		const { manifest } = shipped(BUILDS.firefoxStore);
+		expect(manifest.optional_permissions).toBeUndefined();
+		expect(manifest.host_permissions).toEqual(['https://lazyreader.app/*']);
+		expect(manifest.optional_host_permissions).toEqual(['https://substack.com/*', 'https://*.substack.com/*']);
+		expect(manifest.version).toBe(shipped(BUILDS.firefox).manifest.version);
 	});
 	it('phones get no Shortcuts section', () => {
 		const html = shipped(BUILDS.firefox).html!;
