@@ -1217,7 +1217,7 @@
 		}
 	},
 	"noteMoved": {
-		"message": "Moved from your feed to $LIST$",
+		"message": "Moved from your Inbox to $LIST$",
 		"placeholders": {
 			"list": {
 				"content": "$1"
