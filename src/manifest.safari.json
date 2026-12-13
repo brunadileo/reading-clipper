@@ -2,7 +2,7 @@
 	"manifest_version": 3,
 	"name": "Lazy Reader",
 	"homepage_url": "https://lazyreader.app",
-	"version": "1.16.0",
+	"version": "1.17.0",
 	"description": "Save the page you're on to Lazy Reader, full text included.",
 	"permissions": [
 		"activeTab",

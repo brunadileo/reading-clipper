@@ -22,6 +22,8 @@ JSON_FILES=(
 	"package.json"
 	"src/manifest.chrome.json"
 	"src/manifest.firefox.json"
+	"src/manifest.firefox.store.json"
+	"src/manifest.store.json"
 	"src/manifest.safari.json"
 	"dev/manifest.json"
 )
