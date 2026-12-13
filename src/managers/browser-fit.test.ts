@@ -124,11 +124,18 @@ describe('what each build tells lazyreader.app and Firefox', () => {
 		expect(can).toEqual({ chrome: true, store: true, firefox: false, firefoxStore: false, safari: false });
 	});
 	it('Firefox declares the data it sends, on versions that show the consent screen', () => {
-		for (const build of [BUILDS.firefox, BUILDS.firefoxStore]) {
-			const { gecko, gecko_android } = shipped(build).manifest.browser_specific_settings;
-			for (const g of [gecko, gecko_android]) expect(g.data_collection_permissions.required).toEqual(['websiteContent', 'browsingActivity', 'authenticationInfo']);
-			expect([gecko.strict_min_version, gecko_android.strict_min_version]).toEqual(['140.0', '142.0']);
-		}
+		const declared = ['websiteContent', 'browsingActivity', 'authenticationInfo'];
+		const { gecko, gecko_android } = shipped(BUILDS.firefox).manifest.browser_specific_settings;
+		for (const g of [gecko, gecko_android]) expect(g.data_collection_permissions.required).toEqual(declared);
+		expect([gecko.strict_min_version, gecko_android.strict_min_version]).toEqual(['140.0', '142.0']);
+		// Firefox Add-ons gets desktop only: the build has not been tried on Android.
+		const store = shipped(BUILDS.firefoxStore).manifest.browser_specific_settings;
+		expect(Object.keys(store)).toEqual(['gecko']);
+		expect(store.gecko.data_collection_permissions.required).toEqual(declared);
+		expect(store.gecko.strict_min_version).toBe('140.0');
+	});
+	it('every name fits the 45 characters Firefox Add-ons and Edge Add-ons allow', () => {
+		for (const env of Object.values(BUILDS)) expect(shipped(env).manifest.name.length).toBeLessThanOrEqual(45);
 	});
 	it('the Firefox Add-ons build asks for no cookies and no site access beyond Substack', () => {
 		const { manifest } = shipped(BUILDS.firefoxStore);

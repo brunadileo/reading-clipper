@@ -17,7 +17,7 @@ const commandNameToMessageKey: { [key: string]: string } = {
 };
 
 export async function getCommands (): Promise<Command[]> {
-	const commands = await browser.commands.getAll();
+	const commands = (await browser.commands?.getAll()) ?? []; // no commands API on Firefox for Android
 	return commands.map(cmd => ({
 		name: cmd.name || '',
 		description: getMessage(commandNameToMessageKey[cmd.name || ''] || 'Open clipper'),

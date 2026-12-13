@@ -892,7 +892,8 @@ browser.runtime.onMessage.addListener((request: unknown, sender: browser.Runtime
 	return undefined;
 });
 
-browser.commands.onCommand.addListener(async (command, tab) => {
+// Firefox for Android has no commands API and no contextMenus API, so both are asked for first.
+browser.commands?.onCommand.addListener(async (command, tab) => {
 	// Some browsers (e.g. Orion) don't pass the tab parameter, so fall back to querying
 	if (!tab?.id) {
 		const tabs = await browser.tabs.query({active: true, currentWindow: true});
@@ -1047,7 +1048,7 @@ async function handleAddToListClick(info: browser.Menus.OnClickData, tab: browse
 }
 
 const debouncedUpdateContextMenu = debounce(async (tabId: number) => {
-	if (isContextMenuCreating) {
+	if (!browser.contextMenus || isContextMenuCreating) {
 		return;
 	}
 	isContextMenuCreating = true;
@@ -1134,7 +1135,7 @@ const debouncedUpdateContextMenu = debounce(async (tabId: number) => {
 	}
 }, 100); // 100ms debounce time
 
-browser.contextMenus.onClicked.addListener(async (info, tab) => {
+browser.contextMenus?.onClicked.addListener(async (info, tab) => {
 	if (info.menuItemId === "open-obsidian-clipper") {
 		openPopup();
 	} else if (info.menuItemId === "enter-highlighter" && tab && tab.id) {

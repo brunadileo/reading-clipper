@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"default_locale": "en",
-	"name": "Lazy Reader: Read Later Clipper with AI Summaries",
+	"name": "Lazy Reader: Read Later with AI Summaries",
 	"short_name": "Lazy Reader Clipper",
 	"homepage_url": "https://lazyreader.app",
 	"version": "1.17.0",
@@ -75,12 +75,6 @@
 		"gecko": {
 			"id": "clipper@lazyreader.app",
 			"strict_min_version": "140.0",
-			"data_collection_permissions": {
-				"required": ["websiteContent", "browsingActivity", "authenticationInfo"]
-			}
-		},
-		"gecko_android": {
-			"strict_min_version": "142.0",
 			"data_collection_permissions": {
 				"required": ["websiteContent", "browsingActivity", "authenticationInfo"]
 			}
