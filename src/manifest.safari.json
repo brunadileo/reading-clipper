@@ -1,6 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "Lazy Reader",
+	"default_locale": "en",
 	"homepage_url": "https://lazyreader.app",
 	"version": "1.17.0",
 	"description": "Save the page you're on to Lazy Reader, full text included.",
