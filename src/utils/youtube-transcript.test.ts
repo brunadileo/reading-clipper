@@ -62,6 +62,17 @@ describe('track choice', () => {
 		expect(pickCaptionTrack({ captionTracks: [] })).toBeNull();
 		expect(pickCaptionTrack(undefined)).toBeNull();
 	});
+	it('core rule: an auto-dubbed video with only auto tracks and no index gives the original language, not the first track', () => {
+		const captionTracks = [
+			{ languageCode: 'ar', kind: 'asr', baseUrl: 'ar' },
+			{ languageCode: 'en', kind: 'asr', baseUrl: 'en' },
+			{ languageCode: 'pt', kind: 'asr', baseUrl: 'pt' },
+		];
+		const audioTracks = [{ audioTrackId: 'ar.10', captionTrackIndices: [1, 0, 2] }, { audioTrackId: 'en-US.4', captionTrackIndices: [1, 0, 2] }];
+		expect(pickCaptionTrack({ captionTracks, audioTracks, defaultAudioTrackIndex: 1 })?.baseUrl).toBe('en');
+		expect(pickCaptionTrack({ captionTracks, audioTracks: [{ captionTrackIndices: [2, 0, 1] }] })?.baseUrl).toBe('pt');
+		expect(pickCaptionTrack({ captionTracks, audioTracks: [{ defaultCaptionTrackIndex: 2, audioTrackId: 'en-US.4' }] })?.baseUrl).toBe('pt');
+	});
 	it('fallback rule: first en track, else the first track translated to en', () => {
 		expect(pickFallbackTrack({ captionTracks: [{ languageCode: 'fr', baseUrl: 'f' }, { languageCode: 'en', baseUrl: 'e' }] })?.baseUrl).toBe('e');
 		expect(pickFallbackTrack({ captionTracks: [{ languageCode: 'fr', baseUrl: 'f?x=1' }] })?.baseUrl).toBe('f?x=1&tlang=en');

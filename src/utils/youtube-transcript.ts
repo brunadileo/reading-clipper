@@ -33,7 +33,7 @@ interface CaptionTrack {
 
 interface CaptionsRenderer {
 	captionTracks?: CaptionTrack[];
-	audioTracks?: Array<{ defaultCaptionTrackIndex?: number }>;
+	audioTracks?: Array<{ defaultCaptionTrackIndex?: number; audioTrackId?: string; captionTrackIndices?: number[] }>;
 	defaultAudioTrackIndex?: number;
 }
 
@@ -77,9 +77,7 @@ class Blocked extends Error {}
 export function pickCaptionTrack(renderer: CaptionsRenderer | undefined | null): CaptionTrack | null {
 	const tracks = renderer?.captionTracks || [];
 	if (!tracks.length) return null;
-	const audioTrack = renderer?.audioTracks?.[renderer?.defaultAudioTrackIndex || 0];
-	const defaultIdx = audioTrack?.defaultCaptionTrackIndex;
-	const originalLang = defaultIdx != null && tracks[defaultIdx] ? tracks[defaultIdx].languageCode : null;
+	const originalLang = originalLanguage(renderer, tracks);
 	if (originalLang) {
 		const manual = tracks.find((t) => t.languageCode === originalLang && t.kind !== 'asr');
 		if (manual) return manual;
@@ -87,6 +85,30 @@ export function pickCaptionTrack(renderer: CaptionsRenderer | undefined | null):
 		if (asr) return asr;
 	}
 	return tracks.find((t) => t.kind !== 'asr') || tracks[0];
+}
+
+/**
+ * Same as core's originalLanguage. The VISIONOS client leaves `defaultCaptionTrackIndex` out, and on an auto-dubbed
+ * video (one auto-generated track per dubbed language, alphabetical) the pick then fell to the first track, Arabic.
+ * So the original language is read from three places, in order: that index, the language in the default audio
+ * track's id ("en-US.4" is English), and the first of that audio track's own caption tracks.
+ */
+function originalLanguage(renderer: CaptionsRenderer | undefined | null, tracks: CaptionTrack[]): string | null {
+	const audioTrack = renderer?.audioTracks?.[renderer?.defaultAudioTrackIndex || 0];
+	if (!audioTrack) return null;
+	const defaultIdx = audioTrack.defaultCaptionTrackIndex;
+	if (defaultIdx != null && tracks[defaultIdx]?.languageCode) return tracks[defaultIdx].languageCode!;
+	const audioLang = String(audioTrack.audioTrackId ?? '').split('.')[0];
+	if (audioLang) {
+		const base = audioLang.split('-')[0];
+		const match =
+			tracks.find((t) => t.languageCode === audioLang) ||
+			tracks.find((t) => t.languageCode?.split('-')[0] === base);
+		if (match?.languageCode) return match.languageCode;
+	}
+	const firstIdx = audioTrack.captionTrackIndices?.[0];
+	if (firstIdx != null && tracks[firstIdx]?.languageCode) return tracks[firstIdx].languageCode!;
+	return null;
 }
 
 /** Graveyard rule for the fallback clients: first "en" track, else the first track translated to English. */
