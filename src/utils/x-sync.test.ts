@@ -318,6 +318,17 @@ describe('runXSync', () => {
 		expect(sent.find((s) => s.id === '1002')!.text).toBe('Example Writer (@example_writer)\n\nA long post that goes past the limit.\n\nSecond paragraph with a link https://example.org/long');
 	});
 
+	it('the resend for pictures does not count as threads missed (READ-632)', async () => {
+		const route = xRoute({ BookmarkFoldersSlice: noFolders, Bookmarks: (vars) => ({ json: vars.cursor ? timelineJson([], 'e') : fixture.bookmarks }), TweetDetail: () => ({ status: 404 }) });
+		const first = makeDeps({ route, store: enabled(), cookie });
+		await runXSync(first.deps, 'sync');
+		delete (first.store as any).data['sync:x'].picturesResent;
+		const { deps, fetchFn } = makeDeps({ route, store: first.store, cookie });
+		const r = await runXSync(deps, 'sync');
+		expect(opCalls(fetchFn.calls, 'TweetDetail').length).toBeGreaterThan(0);
+		expect(r.threadsMissed).toBe(0);
+	});
+
 	it('after 2 thread failures in a row, no more TweetDetail calls this run', async () => {
 		const flagged = ['31', '32', '33'].map((id) => tweet(id, { conversation_id_str: '30', in_reply_to_user_id_str: '9' }));
 		const route = xRoute({

@@ -26,6 +26,7 @@ export interface ReadingCaptureBody {
 	tags?: string[];
 	// READ-632: the pictures of a synced post. The server reads them like Instagram slides.
 	images?: string[];
+	resend?: boolean;
 	// READ-600: the page's cleaned HTML (page-html.ts). The server keeps it as the save's original. Left out when
 	// empty or over the cap.
 	html?: string;
@@ -56,6 +57,7 @@ export interface BuildReadingCaptureBodyParams {
 	note?: string;
 	tags?: string[];
 	images?: string[];
+	resend?: boolean;
 	html?: string;
 	textPart?: boolean;
 	highlights?: PageHighlight[];
@@ -119,6 +121,7 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 	if (tags.length) body.tags = tags;
 
 	if (params.images?.length) body.images = params.images;
+	if (params.resend) body.resend = true;
 
 	// Only a non-empty string goes out; the box is capped at 10,000 characters
 	// and the server cuts there too. Line breaks are kept as typed.

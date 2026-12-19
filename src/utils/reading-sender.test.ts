@@ -276,3 +276,11 @@ describe('highlights (READ-633)', () => {
 		expect(buildReadingCaptureBody({ ...base, highlights: [] })).not.toHaveProperty('highlights');
 	});
 });
+
+describe('a post sent again for its pictures (READ-632)', () => {
+	it('is marked in the capture body, and only then', () => {
+		const post = { url: 'https://x.com/a/status/1', title: 't', siteName: 'X', text: '' };
+		expect(buildReadingCaptureBody({ ...post, resend: true }).resend).toBe(true);
+		expect('resend' in buildReadingCaptureBody(post)).toBe(false);
+	});
+});

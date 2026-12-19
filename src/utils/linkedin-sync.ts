@@ -120,6 +120,7 @@ async function csrfToken(deps: SyncDeps): Promise<string> {
 export function linkedinSource(): ListSource {
 	return {
 		service: 'linkedin',
+		resendPictures: true,
 		pageDelayMs: LINKEDIN_PAGE_DELAY_MS,
 		async lists(deps) {
 			return [{

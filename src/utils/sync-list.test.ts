@@ -476,3 +476,63 @@ describe('list helpers', () => {
 		expect(titleFrom('a'.repeat(119) + '\u{1F600}tail', 'f')).toBe('a'.repeat(119) + '\u{1F600}');
 	});
 });
+
+describe('the newest saved posts are sent once more for their pictures (READ-632)', () => {
+	const pics = { images: ['https://cdn.example/a.jpg'] };
+	const all = ids(50);
+	const known = (extra: any = {}) => enabled({ knownIds: all, cursors: { saved: { older: null, exhausted: true, started: true } }, ...extra });
+	const resend = (lists: SyncList[]) => source(lists, { resendPictures: true });
+
+	it('sends the newest 30 that have pictures, one time only', async () => {
+		const posts = listOf('saved', all);
+		const list: SyncList = { key: 'saved', fetchPage: async (c) => {
+			const page = await posts.fetchPage(c);
+			return { ...page, posts: page.posts.map((p) => (p.id === 'p1' ? p : { ...p, ...pics })) };
+		} };
+		const { deps, store, sent } = makeDeps({ route: () => undefined, store: known() });
+		const marks: unknown[] = [];
+		const send = deps.send;
+		deps.send = async (p, ...rest) => { marks.push(p.resend); return send(p, ...rest); };
+		const r = await runListSync(deps, resend([list]), 'sync');
+		expect(sent.map((s) => s.id)).toEqual(all.slice(0, 30).filter((id) => id !== 'p1'));
+		expect(r).toEqual({ sent: 0, stopped: null, message: null });
+		expect(store.data[KEY].picturesResent).toBe(true);
+		expect(marks).toEqual(Array(29).fill(true));
+		sent.length = 0;
+		await runListSync(deps, resend([list]), 'sync');
+		expect(sent).toEqual([]);
+	});
+
+	it('goes on where it stopped when Lazy Reader does not answer', async () => {
+		const list = listOf('saved', all, 10, pics);
+		const first = makeDeps({ route: () => undefined, store: known() });
+		let calls = 0;
+		const send = first.deps.send;
+		first.deps.send = async (...a) => (++calls > 5 ? { ok: false, status: 503 } : send(...a));
+		const r = await runListSync(first.deps, resend([list]), 'sync');
+		expect(r.stopped).toBeNull();
+		expect(first.store.data[KEY].picturesResent).toBeUndefined();
+		const next = makeDeps({ route: () => undefined, store: first.store });
+		await runListSync(next.deps, resend([list]), 'sync');
+		expect(next.sent.map((s) => s.id)).toEqual(all.slice(5, 30));
+		expect(next.store.data[KEY].picturesResent).toBe(true);
+	});
+
+	it('reads the whole list before a folder', async () => {
+		const folder = listOf('folder:1', all.slice(20), 10, pics);
+		const saved = listOf('saved', all, 10, pics);
+		const { deps, sent } = makeDeps({ route: () => undefined, store: known({ cursors: { 'folder:1': { older: null, exhausted: true, started: true }, saved: { older: null, exhausted: true, started: true } } }) });
+		await runListSync(deps, resend([folder, saved]), 'sync');
+		expect(sent.map((s) => s.id)).toEqual(all.slice(0, 30));
+	});
+
+	it('has nothing to send again on a first install, and leaves other networks alone', async () => {
+		const fresh = makeDeps({ route: () => undefined, store: enabled() });
+		await runListSync(fresh.deps, resend([listOf('saved', ids(5), 10, pics)]), 'sync');
+		expect(fresh.sent.length).toBe(5);
+		expect(fresh.store.data[KEY].picturesResent).toBe(true);
+		const other = makeDeps({ route: () => undefined, store: known() });
+		await runListSync(other.deps, source([listOf('saved', all, 10, pics)]), 'sync');
+		expect(other.sent).toEqual([]);
+	});
+});

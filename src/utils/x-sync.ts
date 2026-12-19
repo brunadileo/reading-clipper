@@ -538,6 +538,7 @@ export function xSource(): XSource {
 	// Ids flagged as part of a self-thread by the list pages of this run.
 	const threadIds = new Set<string>();
 	let missed = 0;
+	let missedByRun: number | null = null;
 	let failsInRow = 0;
 
 	const timeline = (deps: SyncDeps, key: string, op: XOperation, extra: object, tags?: string[]): SyncList => ({
@@ -552,13 +553,17 @@ export function xSource(): XSource {
 
 	return {
 		service: 'x',
-		threadsMissed: () => missed,
+		resendPictures: true,
+		threadsMissed: () => missedByRun ?? missed,
+		// READ-632: a thread the resend cannot read is no miss of this run.
+		beforeResend() { missedByRun = missed; },
 		async lists(deps) {
 			const state = await loadState(deps.store, 'x');
 			const likes = state.options?.likes === true;
 			threads = state.options?.threads !== false;
 			threadIds.clear();
 			missed = 0;
+			missedByRun = null;
 			failsInRow = 0;
 			const csrf = await readCookie(deps, 'ct0');
 			if (!csrf) throw new SyncStop('signed-out', X_SIGNED_OUT);

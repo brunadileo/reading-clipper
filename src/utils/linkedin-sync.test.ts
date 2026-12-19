@@ -178,7 +178,7 @@ describe('runLinkedinSync', () => {
 	it('a later sync sends what is new and stops after 3 known in a row', async () => {
 		const known = ['2', '3', '4'];
 		expect(known).toHaveLength(LIST_STOP_AFTER_KNOWN);
-		const store = enabled({ knownIds: known, cursors: { saved: { older: null, exhausted: false, started: true } } });
+		const store = enabled({ knownIds: known, picturesResent: true, cursors: { saved: { older: null, exhausted: false, started: true } } });
 		const { deps, sent, fetchFn } = makeDeps({ route: liRoute(120), store, cookie });
 		const r = await runLinkedinSync(deps, 'sync');
 		expect(r.sent).toBe(2);

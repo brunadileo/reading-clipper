@@ -72,6 +72,9 @@ export interface SyncState {
 	// same list sent does count: a first read is capped, and a sync that walked past it would
 	// import the whole list. Cleared by a finished sync (not by Load older).
 	unfinished?: UnfinishedSend[];
+	// READ-632: the newest posts were sent once more with their pictures; the ids sent while that is not finished.
+	picturesResent?: boolean;
+	picturesResentIds?: string[];
 	// READ-581: per-network switches (X: likes, threads).
 	options?: Record<string, boolean>;
 	// 'signed-out' is a state, not an error: the settings page words it softly.
@@ -113,6 +116,8 @@ export interface SyncPost {
 	tags?: string[];
 	// READ-632: the post's own pictures; the server reads the words on them.
 	images?: string[];
+	// READ-632: sent again for its pictures; the server creates nothing for it.
+	resend?: boolean;
 }
 
 export const MAX_ATTEMPTS = 3;
