@@ -80,7 +80,7 @@ function ensureUserHighlight(): HighlightInstance | null {
 // Offsets are natural character positions in the element's concatenated text.
 // Returns null only if the element has no text descendants; otherwise clamps
 // to the last text node's end when the offset overruns.
-function findTextNodeAtOffset(element: Element, offset: number): { node: Node, offset: number } | null {
+export function findTextNodeAtOffset(element: Element, offset: number): { node: Node, offset: number } | null {
 	// Skip the root — TreeWalker.currentNode starts there and the loop would
 	// otherwise treat the whole element as a single text node (see the
 	// mirror-image comment on getTextOffset in highlighter.ts).

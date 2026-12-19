@@ -23,4 +23,14 @@ describe('pageHighlights (READ-633)', () => {
 		expect(pageHighlights([], '')).toEqual([]);
 		expect(pageHighlights([mark('<p> </p>')], '  ')).toEqual([]);
 	});
+	it('a mark and the same words selected are one, when their blocks differ in size', () => {
+		const marked = mark('<p>quoted words</p>', { textQuote: { prefix: 'First quoted paragraph.Second ', suffix: '' } });
+		expect(pageHighlights([marked], '<p>quoted words</p>', { prefix: 'Second ', suffix: '' })).toHaveLength(1);
+		const atStart = mark('<p>quoted words</p>', { textQuote: { prefix: 'First quoted paragraph.', suffix: ' tail' } });
+		expect(pageHighlights([atStart], '<p>quoted words</p>', { prefix: '', suffix: ' tail' })).toHaveLength(1);
+	});
+	it('the same words marked in one place and selected in another are two', () => {
+		const first = mark('<p>Read the docs.</p>', { textQuote: { prefix: '', suffix: ' Read the docs.' } });
+		expect(pageHighlights([first], '<p>Read the docs.</p>', { prefix: 'Read the docs. ', suffix: '' })).toHaveLength(2);
+	});
 });

@@ -19,6 +19,15 @@ const FOOTNOTES = 'sup a[href*="#"], a[role="doc-noteref"], a[href*="#cite_note"
 const BLOCKS = 'address, article, aside, blockquote, br, dd, div, dl, dt, figcaption, figure, footer, h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, ol, p, pre, section, table, td, th, tr, ul';
 
 const bare = (s: string) => s.replace(/\s+/g, '');
+// Two readings of one place may hold more or less of the words around it: the mark's block and the selection's differ.
+function samePlace(a: PageHighlight, b: PageHighlight): boolean {
+	const [ap, as, bp, bs] = [a.prefix, a.suffix, b.prefix, b.suffix].map((s) => bare(s ?? ''));
+	const prefix = ap.endsWith(bp) || bp.endsWith(ap);
+	const suffix = as.startsWith(bs) || bs.startsWith(as);
+	const anchored = (!ap && !as) || (!bp && !bs) || !!(ap && bp) || !!(as && bs);
+	return bare(a.quote) === bare(b.quote) && prefix && suffix && anchored;
+}
+
 const oneSpace = (s: string) => s.replace(/\[\d+\]/g, '').replace(/\s+/g, ' ');
 
 /** A piece of page HTML as the words it shows: footnote marks left out, a space between blocks and cells. */
@@ -60,9 +69,7 @@ export function pageHighlights(highlights: AnyHighlightData[], selectedHtml: str
 	const quote = selectedHtml.trim() ? shown(selectedHtml) : '';
 	if (quote) {
 		const picked = entry(quote, selectedContext);
-		// The same words somewhere else on the page are another highlight.
-		const same = (h: PageHighlight, key: 'prefix' | 'suffix') => !h[key] || !picked[key] || bare(h[key]!) === bare(picked[key]!);
-		if (!out.some((h) => bare(h.quote) === bare(quote) && same(h, 'prefix') && same(h, 'suffix'))) out.push(picked);
+		if (!out.some((h) => samePlace(h, picked))) out.push(picked);
 	}
 	return out;
 }
