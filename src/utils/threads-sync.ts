@@ -10,6 +10,9 @@
 //       page_info: { end_cursor, has_next_page } }
 //     post: pk, id, code, permalink, user { username }, caption { text } | null, taken_at,
 //     media_type, text_post_app_info { is_reply, share_info, link_preview_attachment? }
+// ASSUMED for READ-632 (Instagram's media shape, which Threads shares; not probed):
+//     post.image_versions2.candidates[] { url } widest first, post.carousel_media[] (the same per slide),
+//     post.video_versions[] on a video.
 //   The HTML also holds "DTSGInitialData",[],{"token":"<fb_dtsg>"} and "LSD",[],{"token":"<lsd>"}.
 // PROBED LIVE 2026-12-10 (older saves, what the Saved page itself sends on scroll):
 //   POST https://www.threads.com/api/graphql (NOT /graphql/query: that answers 403 with an HTML page),
@@ -137,6 +140,15 @@ function postUrl(post: any): string {
 	return str(post?.permalink).trim();
 }
 
+// The pictures of one post: the slides of a carousel, else its one image. A video's poster is not a picture.
+function picturesOf(post: any): string[] {
+	const slides: any[] = Array.isArray(post?.carousel_media) && post.carousel_media.length ? post.carousel_media : [post];
+	return slides
+		.filter((s) => !s?.video_versions?.length)
+		.map((s) => str(s?.image_versions2?.candidates?.[0]?.url))
+		.filter(Boolean);
+}
+
 /** Pure: one edge (a saved thread) to a post, null when it has no pk or no code. */
 function parseEdge(edge: any): SyncPost | null {
 	const items: any[] = Array.isArray(edge?.node?.thread_items) ? edge.node.thread_items : [];
@@ -169,7 +181,9 @@ function parseEdge(edge: any): SyncPost | null {
 	const link = str(info?.link_preview_attachment?.url).trim();
 	if (link) text += `\n\nLink: ${link}`;
 	const title = titleFrom(captionOf(main), user ? `Thread by @${user}` : 'Threads post');
-	return { id, url, title, siteName: THREADS.siteName, text: text.trim() };
+	// The author's own only: another user's post in the thread is not the post.
+	const images = posts.filter((p) => nameOf(p) === user).flatMap(picturesOf);
+	return { id, url, title, siteName: THREADS.siteName, text: text.trim(), ...(images.length ? { images } : {}) };
 }
 
 /** Pure: a saved_media object to posts and the cursor of the next page. */

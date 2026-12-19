@@ -15,6 +15,8 @@
 //   Later pages: variables (start:<n>,count:<c>,query:(...),paginationToken:<token>).
 //   The last page has no items, or start + items >= paging.total, or no token.
 //   Other kinds of urn (ugcPost, share) open at /feed/update/<urn>/ too.
+//   READ-632: entityResult.entityEmbeddedObject.image.attributes[].detailData.vectorImage
+//     { rootUrl, artifacts[] { width, fileIdentifyingUrlPathSegment } } holds the post's picture.
 //   A 400, 404 or 5xx, or a 200 without the data, means the queryId rotated.
 import { checkListStatus, runListSync, SyncStop, titleFrom, type ListPage, type ListRunKind, type ListSource } from './sync-list';
 import type { SyncDeps, SyncPost } from './sync-core';
@@ -51,6 +53,15 @@ export function parseCursor(cursor: string | null): { start: number; token: stri
 
 const text = (v: any): string => (typeof v?.text === 'string' ? v.text.trim() : '');
 
+function picturesOf(e: any): string[] {
+	const attributes = e?.entityEmbeddedObject?.image?.attributes;
+	return (Array.isArray(attributes) ? attributes : []).flatMap((a: any) => {
+		const v = a?.detailData?.vectorImage;
+		const widest = [...(Array.isArray(v?.artifacts) ? v.artifacts : [])].sort((x, y) => (y?.width ?? 0) - (x?.width ?? 0))[0];
+		return v?.rootUrl && widest?.fileIdentifyingUrlPathSegment ? [`${v.rootUrl}${widest.fileIdentifyingUrlPathSegment}`] : [];
+	});
+}
+
 /** Pure: one entityResult to a post, or null when its urn is not a post. */
 export function parseEntity(e: any): SyncPost | null {
 	const urn = typeof e?.trackingUrn === 'string' ? e.trackingUrn : '';
@@ -67,7 +78,9 @@ export function parseEntity(e: any): SyncPost | null {
 		if (Array.from(prefixed).length <= LINKEDIN_TITLE_MAX) title = prefixed;
 	}
 	const who = author + (author && headline ? `, ${headline}` : headline);
+	const images = picturesOf(e);
 	return {
+		...(images.length ? { images } : {}),
 		id,
 		url: `${LINKEDIN_ORIGIN}/feed/update/${urn}/`,
 		title,

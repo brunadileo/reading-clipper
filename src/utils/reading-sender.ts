@@ -24,6 +24,8 @@ export interface ReadingCaptureBody {
 	// READ-581: folder or collection names of a synced save (an X bookmark folder,
 	// an Instagram or TikTok collection). The server keeps at most 5.
 	tags?: string[];
+	// READ-632: the pictures of a synced post. The server reads them like Instagram slides.
+	images?: string[];
 	// READ-600: the page's cleaned HTML (page-html.ts). The server keeps it as the save's original. Left out when
 	// empty or over the cap.
 	html?: string;
@@ -53,6 +55,7 @@ export interface BuildReadingCaptureBodyParams {
 	via?: ReadingVia;
 	note?: string;
 	tags?: string[];
+	images?: string[];
 	html?: string;
 	textPart?: boolean;
 	highlights?: PageHighlight[];
@@ -114,6 +117,8 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 	// Empty names are dropped and the field is left out when nothing remains.
 	const tags = [...new Set((params.tags ?? []).map((t) => String(t ?? '').trim()).filter(Boolean))].slice(0, MAX_READING_TAGS);
 	if (tags.length) body.tags = tags;
+
+	if (params.images?.length) body.images = params.images;
 
 	// Only a non-empty string goes out; the box is capped at 10,000 characters
 	// and the server cuts there too. Line breaks are kept as typed.
