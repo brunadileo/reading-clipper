@@ -111,6 +111,8 @@ export interface SyncPost {
 	text?: string;
 	// READ-581: folder or collection names, sent as tags.
 	tags?: string[];
+	// READ-632: the post's own pictures; the server reads the words on them.
+	images?: string[];
 }
 
 export const MAX_ATTEMPTS = 3;

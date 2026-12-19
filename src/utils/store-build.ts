@@ -21,6 +21,18 @@ function isYouTubeUrl(url: string): boolean {
 	}
 }
 
-export function defuddleOptions(url: string, store: boolean = IS_STORE_BUILD): { url: string; useAsync?: boolean } {
-	return store && !isYouTubeUrl(url) ? { url, useAsync: false } : { url };
+// READ-632: on a social post only the author's words are the post; Defuddle would add the comments under it.
+const POST_HOSTS = /(^|\.)(x|twitter|threads|linkedin)\.(com|net)$/;
+
+function isPostUrl(url: string): boolean {
+	try {
+		return POST_HOSTS.test(new URL(url).hostname.toLowerCase());
+	} catch {
+		return false;
+	}
+}
+
+export function defuddleOptions(url: string, store: boolean = IS_STORE_BUILD): { url: string; useAsync?: boolean; includeReplies?: boolean } {
+	const options = store && !isYouTubeUrl(url) ? { url, useAsync: false } : { url };
+	return isPostUrl(url) ? { ...options, includeReplies: false } : options;
 }

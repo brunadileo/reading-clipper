@@ -245,6 +245,8 @@ export interface XTweet {
 	ownText: string;
 	// ownText plus the quoted post as a "> " block.
 	text: string;
+	// READ-632: the photos of this post (not the quoted one, not a video's poster).
+	images: string[];
 	createdAt: string | null;
 	inReplyToStatusId: string | null;
 	// Part of its author's own thread: worth one TweetDetail call.
@@ -294,6 +296,7 @@ export function parseTweet(raw: any, depth = 0): XTweet | null {
 		name: str(u.core?.name) || str(u.legacy?.name),
 		ownText,
 		text: quoted ? [ownText, quoteBlock(quoted)].filter(Boolean).join('\n\n') : ownText,
+		images: arr(legacy.extended_entities?.media).filter((m) => m?.type === 'photo').map((m) => str(m.media_url_https)).filter(Boolean),
 		createdAt: str(legacy.created_at) || null,
 		inReplyToStatusId: str(legacy.in_reply_to_status_id_str) || null,
 		selfThread: !!legacy.self_thread || (!!conversation && conversation !== id && !!userId && str(legacy.in_reply_to_user_id_str) === userId),
@@ -421,6 +424,7 @@ export function toPost(t: XTweet, tags?: string[]): SyncPost {
 		siteName: X_SITE_NAME,
 		text: t.text ? `${byline(t)}\n\n${t.text}` : byline(t),
 	};
+	if (t.images.length) post.images = t.images;
 	if (tags?.length) post.tags = tags;
 	return post;
 }
@@ -429,7 +433,8 @@ export function toPost(t: XTweet, tags?: string[]): SyncPost {
 export function threadPost(post: SyncPost, thread: XTweet[]): SyncPost {
 	const head = thread[0];
 	const body = thread.map((t) => t.text).filter(Boolean).join('\n\n');
-	return { ...post, title: titleFrom(head.ownText, post.title), text: `${byline(head)}\n\n${body}` };
+	const images = thread.flatMap((t) => t.images);
+	return { ...post, title: titleFrom(head.ownText, post.title), text: `${byline(head)}\n\n${body}`, ...(images.length ? { images } : {}) };
 }
 
 export const threadVariables = (id: string) => ({

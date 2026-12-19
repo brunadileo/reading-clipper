@@ -4,6 +4,7 @@
 import Defuddle from 'defuddle/full';
 import { createMarkdownContent } from 'defuddle/full';
 import { cleanPageHtml } from './utils/page-html';
+import { defuddleOptions } from './utils/store-build';
 
 type Msg =
 	| { target: 'offscreen'; action: 'extractHtml'; html: string; url: string }
@@ -19,7 +20,8 @@ function extractHtml(html: string, url: string): { title: string; text: string; 
 		base.href = url;
 		doc.head.prepend(base);
 	}
-	const defuddled = new Defuddle(doc, { url }).parse();
+	// READ-632: the same options as a clip from the page, so a post comes without its comments.
+	const defuddled = new Defuddle(doc, defuddleOptions(url)).parse();
 	return { title: defuddled.title || '', text: createMarkdownContent(defuddled.content, url), pageHtml };
 }
 

@@ -5,10 +5,10 @@ import { defuddleOptions } from './store-build';
 
 describe('defuddleOptions (READ-48)', () => {
 	it('turns off third-party fetches in the store build', () => {
-		expect(defuddleOptions('https://x.com/a/status/1', true)).toEqual({ url: 'https://x.com/a/status/1', useAsync: false });
+		expect(defuddleOptions('https://news.example/a', true)).toEqual({ url: 'https://news.example/a', useAsync: false });
 	});
 	it('leaves the default build as it was', () => {
-		expect(defuddleOptions('https://x.com/a/status/1', false)).toEqual({ url: 'https://x.com/a/status/1' });
+		expect(defuddleOptions('https://news.example/a', false)).toEqual({ url: 'https://news.example/a' });
 	});
 });
 
@@ -21,7 +21,7 @@ describe('defuddleOptions on YouTube (READ-359)', () => {
 		expect(defuddleOptions(url, true)).toEqual({ url });
 	});
 	it.each([
-		'https://x.com/a/status/1',
+		'https://news.example/a',
 		'https://www.bilibili.com/video/BV1',
 		'https://notyoutube.com/watch?v=abc',
 		'https://youtube.com.evil.example/watch?v=abc',
