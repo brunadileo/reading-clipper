@@ -319,7 +319,6 @@ function saveSettingsFromForm(): void {
 	const silentOpenToggle = document.getElementById('silent-open-toggle') as HTMLInputElement;
 	const highlighterToggle = document.getElementById('highlighter-toggle') as HTMLInputElement;
 	const alwaysShowHighlightsToggle = document.getElementById('highlighter-visibility') as HTMLInputElement;
-	const highlightBehaviorSelect = document.getElementById('highlighter-behavior') as HTMLSelectElement;
 
 	const updatedSettings = {
 		...generalSettings, // Keep existing settings
@@ -329,8 +328,7 @@ function saveSettingsFromForm(): void {
 		legacyMode: legacyModeToggle?.checked ?? generalSettings.legacyMode,
 		silentOpen: silentOpenToggle?.checked ?? generalSettings.silentOpen,
 		highlighterEnabled: highlighterToggle?.checked ?? generalSettings.highlighterEnabled,
-		alwaysShowHighlights: alwaysShowHighlightsToggle?.checked ?? generalSettings.alwaysShowHighlights,
-		highlightBehavior: highlightBehaviorSelect?.value ?? generalSettings.highlightBehavior
+		alwaysShowHighlights: alwaysShowHighlightsToggle?.checked ?? generalSettings.alwaysShowHighlights
 	};
 
 	saveSettings(updatedSettings);
@@ -520,14 +518,6 @@ function initializeHighlighterSettings(): void {
 	initializeSettingToggle('highlighter-visibility', generalSettings.alwaysShowHighlights, (checked) => {
 		saveSettings({ ...generalSettings, alwaysShowHighlights: checked });
 	});
-
-	const highlightBehaviorSelect = document.getElementById('highlighter-behavior') as HTMLSelectElement;
-	if (highlightBehaviorSelect) {
-		highlightBehaviorSelect.value = generalSettings.highlightBehavior;
-		highlightBehaviorSelect.addEventListener('change', () => {
-			saveSettings({ ...generalSettings, highlightBehavior: highlightBehaviorSelect.value });
-		});
-	}
 }
 
 async function initializeUsageChart(): Promise<void> {

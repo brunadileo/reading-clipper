@@ -77,7 +77,6 @@ export interface Settings {
 	openBehavior: 'popup' | 'embedded' | 'reader';
 	highlighterEnabled: boolean;
 	alwaysShowHighlights: boolean;
-	highlightBehavior: string;
 	interpreterModel?: string;
 	models: ModelConfig[];
 	providers: Provider[];

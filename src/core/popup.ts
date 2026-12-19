@@ -4,7 +4,8 @@ import { incrementStat, addHistoryEntry, getClipHistory } from '../utils/storage
 import { generateFrontmatter } from '../utils/obsidian-note-creator';
 import { buildReadingCaptureBody, sendToReading, READING_TEXT_CUT_NOTE, MAX_READING_NOTE_CHARS } from '../utils/reading-sender';
 import { extractPageContent, initializePageContent } from '../utils/content-extractor';
-import { boxIsPart, clipBoxFill, fillIsPart, setClipBoxFill } from '../utils/clip-part';
+import { pageHighlights, PageHighlight } from '../utils/page-highlights';
+import { boxIsPart, clipBoxFill, setClipBoxFill } from '../utils/clip-part';
 import { compileTemplate } from '../utils/template-compiler';
 import { initializeIcons, getPropertyTypeIcon } from '../icons/icons';
 import { findMatchingTemplate, initializeTriggers } from '../utils/triggers';
@@ -722,8 +723,10 @@ async function refreshFields(tabId: number, { checkTemplateTriggers = true, rebu
 		}
 
 		const extractedData = await extractionPromise;
+		marked = [];
 		if (extractedData) {
 			const currentUrl = tab.url;
+			marked = pageHighlights(extractedData.highlights || [], extractedData.selectedHtml, extractedData.selectedContext);
 
 			const initializedContent = await initializePageContent(
 				extractedData.content,
@@ -951,7 +954,7 @@ async function fillTemplateFieldValues(currentTabId: number, template: Template 
 	if (noteContentField) {
 		noteContentField.value = template.noteContentFormat ? formattedContent : '';
 		// Read back from the box, which normalizes line ends.
-		setClipBoxFill({ text: noteContentField.value, part: fillIsPart(variables, generalSettings) });
+		setClipBoxFill({ text: noteContentField.value });
 	}
 
 	if (generalSettings.interpreterEnabled) {
@@ -1341,8 +1344,10 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		const data = await extractPageContent(currentTabId, true);
 		if (!data) return '';
 		pageHtml = data.pageHtml ?? '';
-		if (keepBox) return pageHtml;
 		const tab = await getTabInfo(currentTabId);
+		// READ-633: read again, so what was marked after the popup opened goes too.
+		marked = pageHighlights(data.highlights || [], data.selectedHtml, data.selectedContext);
+		if (keepBox) return pageHtml;
 		const initialized = await initializePageContent(
 			data.content, data.selectedHtml, data.extractedContent, tab.url || '',
 			data.schemaOrgData, data.fullHtml, data.highlights || [], data.title,
@@ -1354,7 +1359,7 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		await fillTemplateFieldValues(currentTabId, currentTemplate, initialized.currentVariables, data.schemaOrgData);
 		if (noteContentField.value.length < oldContent.length) {
 			noteContentField.value = oldContent;
-			setClipBoxFill({ text: oldContent, part: false });
+			setClipBoxFill({ text: oldContent });
 		}
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
 	} catch (error) {
@@ -1362,7 +1367,7 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		noteContentField.value = oldContent;
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
 		// keepBox leaves the box alone, so this only puts back a box that was whole: Try again must not take it for an edit.
-		if (!keepBox) setClipBoxFill({ text: oldContent, part: false });
+		if (!keepBox) setClipBoxFill({ text: oldContent });
 	}
 	return pageHtml;
 }
@@ -1399,6 +1404,9 @@ export function scheduleAutoClose(): void {
 }
 
 let readingSaveInFlight = false;
+
+// READ-633: what the last read of the page found marked on it.
+let marked: PageHighlight[] = [];
 
 async function handleClipObsidian(): Promise<void> {
 	if (!currentTemplate || readingSaveInFlight) return;
@@ -1446,6 +1454,7 @@ async function handleClipObsidian(): Promise<void> {
 			text: noteContentField.value,
 			html: pageHtml,
 			textPart,
+			highlights: marked,
 			via: 'chrome-clipper', // the Safari build drops it: the app names its own channel (READ-383)
 			note: capReadingNote((document.getElementById('reading-note') as HTMLTextAreaElement | null)?.value ?? ''),
 		});

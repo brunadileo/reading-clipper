@@ -100,7 +100,9 @@ declare global {
 		extractedContent: { [key: string]: string };
 		schemaOrgData: any;
 		fullHtml: string;
-		highlights: string[];
+		highlights: ReturnType<typeof highlighter.getHighlightRecords>;
+		// READ-633: the words around the selected text.
+		selectedContext?: { prefix: string; suffix: string };
 		title: string;
 		description: string;
 		domain: string;
@@ -115,6 +117,20 @@ declare global {
 		metaTags: { name?: string | null; property?: string | null; content: string | null }[];
 		// READ-600: the cleaned page for the save's original; only on a read that saves (scrollToLoad).
 		pageHtml?: string;
+	}
+
+	// READ-633: the words before and after a selection, within its own blocks.
+	function contextOf(range: Range): { prefix: string; suffix: string } {
+		const blockOf = (node: Node) => (node instanceof Element ? node : node.parentElement)
+			?.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre, figcaption, dd, dt, div') ?? document.body;
+		const around = document.createRange();
+		around.setStart(blockOf(range.startContainer), 0);
+		around.setEnd(range.startContainer, range.startOffset);
+		const prefix = around.toString().slice(-highlighter.TEXT_QUOTE_CONTEXT_LENGTH);
+		const end = blockOf(range.endContainer);
+		around.setEnd(end, end.childNodes.length);
+		around.setStart(range.endContainer, range.endOffset);
+		return { prefix, suffix: around.toString().slice(0, highlighter.TEXT_QUOTE_CONTEXT_LENGTH) };
 	}
 
 	// READ-600: a page that cannot be copied is saved without its HTML.
@@ -293,6 +309,7 @@ declare global {
 				: Promise.resolve();
 			preScroll.then(() => Promise.race([flattenShadowDom(document), new Promise<void>(resolve => setTimeout(resolve, 3000))])).then(async () => {
 				let selectedHtml = '';
+				let selectedContext: { prefix: string; suffix: string } | undefined;
 				const selection = window.getSelection();
 
 				if (selection && selection.rangeCount > 0) {
@@ -301,6 +318,7 @@ declare global {
 					const div = document.createElement('div');
 					div.appendChild(clonedSelection);
 					selectedHtml = serializeChildren(div);
+					selectedContext = contextOf(range);
 				}
 
 				// Use parseAsync to ensure async variables like {{transcript}} are available (the store build turns async
@@ -373,7 +391,8 @@ declare global {
 					extractedContent: extractedContent,
 					favicon: defuddled.favicon,
 					fullHtml: cleanedHtml,
-					highlights: highlighter.getHighlights(),
+					highlights: highlighter.getHighlightRecords(),
+					selectedContext,
 					image: defuddled.image,
 					language: defuddled.language || '',
 					parseTime: defuddled.parseTime,

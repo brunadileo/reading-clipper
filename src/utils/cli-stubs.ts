@@ -14,7 +14,6 @@ export const generalSettings: Settings = {
 	openBehavior: 'popup',
 	highlighterEnabled: false,
 	alwaysShowHighlights: false,
-	highlightBehavior: 'no-highlights',
 	showMoreActionsButton: false,
 	interpreterModel: '',
 	models: [],

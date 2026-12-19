@@ -266,3 +266,13 @@ describe('postCapture without the page HTML (READ-600)', () => {
 		expect(plain).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe('highlights (READ-633)', () => {
+	const base = { url: 'https://a.example', title: 'A', siteName: '', text: 'x' };
+	it('go beside the whole text, and are left out when there are none', () => {
+		const body = buildReadingCaptureBody({ ...base, highlights: [{ quote: 'x' }] });
+		expect(body).toMatchObject({ text: 'x', highlights: [{ quote: 'x' }] });
+		expect(body.text_part).toBeUndefined();
+		expect(buildReadingCaptureBody({ ...base, highlights: [] })).not.toHaveProperty('highlights');
+	});
+});

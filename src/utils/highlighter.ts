@@ -1,6 +1,7 @@
 import browser from './browser-polyfill';
 import { getElementXPath, getElementByXPath, setElementHTML } from './dom-utils';
 import {
+	findTextNodeAtOffset,
 	handleMouseUp,
 	planHighlightOverlayRects,
 	removeExistingHighlights,
@@ -774,8 +775,7 @@ function serializeRangePreservingAncestors(range: Range, block: Element): string
 	const serializer = new XMLSerializer();
 	let html = '';
 	for (const node of Array.from(temp.childNodes)) {
-		if (node.nodeType === Node.ELEMENT_NODE) html += serializer.serializeToString(node);
-		else if (node.nodeType === Node.TEXT_NODE) html += node.textContent;
+		html += serializer.serializeToString(node);
 	}
 	return html;
 }
@@ -811,10 +811,8 @@ function sanitizeAndPreserveFormatting(html: string): string {
 
 	// Serialize all child nodes of the body
 	Array.from(doc.body.childNodes).forEach(node => {
-		if (node.nodeType === Node.ELEMENT_NODE) {
+		if (node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE) {
 			result += serializer.serializeToString(node);
-		} else if (node.nodeType === Node.TEXT_NODE) {
-			result += node.textContent;
 		}
 	});
 
@@ -871,7 +869,7 @@ function getTextOffset(container: Element, targetNode: Node, targetOffset: numbe
 
 // Capture ~64 chars of text on each side of a highlight within its block, used
 // to pick the right occurrence when re-anchoring by text across DOMs.
-const TEXT_QUOTE_CONTEXT_LENGTH = 64;
+export const TEXT_QUOTE_CONTEXT_LENGTH = 64;
 
 export function createTextQuoteAnchor(container: Element, startOffset: number, endOffset: number): TextQuoteAnchor | undefined {
 	const text = container.textContent || '';
@@ -972,6 +970,19 @@ function mergeOverlappingHighlights(existingHighlights: AnyHighlightData[], newH
 	return mergedHighlights;
 }
 
+// The HTML of a block between two text offsets, shaped like the content of a new highlight.
+function htmlBetween(block: Element, startOffset: number, endOffset: number): string {
+	const start = findTextNodeAtOffset(block, startOffset);
+	const end = findTextNodeAtOffset(block, endOffset);
+	if (!start || !end) return '';
+	const range = document.createRange();
+	range.setStart(start.node, start.offset);
+	range.setEnd(end.node, end.offset);
+	const wrapper = block.cloneNode(false) as Element;
+	setElementHTML(wrapper, sanitizeAndPreserveFormatting(serializeRangePreservingAncestors(range, block)));
+	return wrapper.outerHTML;
+}
+
 function mergeHighlights(h1: AnyHighlightData, h2: AnyHighlightData): AnyHighlightData {
 	// Element + text on the same region: the element wins (covers the whole block).
 	if (h1.type === 'element' && h2.type === 'text') return h1;
@@ -991,7 +1002,7 @@ function mergeHighlights(h1: AnyHighlightData, h2: AnyHighlightData): AnyHighlig
 			const groupId = h1.groupId ?? h2.groupId;
 			return {
 				xpath: h1.xpath,
-				content: el?.textContent?.slice(startOffset, endOffset) ?? '',
+				content: el ? htmlBetween(el, startOffset, endOffset) : '',
 				type: 'text',
 				id: Date.now().toString(),
 				startOffset,
@@ -1087,6 +1098,11 @@ function commitHighlightChanges() {
 	applyHighlights();
 	saveHighlights();
 	updateHighlighterMenu();
+}
+
+// READ-633: the whole records, for the save: their group, note and the words around them.
+export function getHighlightRecords(): AnyHighlightData[] {
+	return highlights;
 }
 
 export function getHighlights(): string[] {
