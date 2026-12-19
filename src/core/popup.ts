@@ -5,7 +5,7 @@ import { generateFrontmatter } from '../utils/obsidian-note-creator';
 import { buildReadingCaptureBody, sendToReading, READING_TEXT_CUT_NOTE, MAX_READING_NOTE_CHARS } from '../utils/reading-sender';
 import { extractPageContent, initializePageContent } from '../utils/content-extractor';
 import { pageHighlights, PageHighlight } from '../utils/page-highlights';
-import { boxIsPart, clipBoxFill, fillIsPart, setClipBoxFill } from '../utils/clip-part';
+import { boxIsPart, clipBoxFill, setClipBoxFill } from '../utils/clip-part';
 import { compileTemplate } from '../utils/template-compiler';
 import { initializeIcons, getPropertyTypeIcon } from '../icons/icons';
 import { findMatchingTemplate, initializeTriggers } from '../utils/triggers';
@@ -954,7 +954,7 @@ async function fillTemplateFieldValues(currentTabId: number, template: Template 
 	if (noteContentField) {
 		noteContentField.value = template.noteContentFormat ? formattedContent : '';
 		// Read back from the box, which normalizes line ends.
-		setClipBoxFill({ text: noteContentField.value, part: fillIsPart(variables, generalSettings) });
+		setClipBoxFill({ text: noteContentField.value });
 	}
 
 	if (generalSettings.interpreterEnabled) {
@@ -1359,7 +1359,7 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		await fillTemplateFieldValues(currentTabId, currentTemplate, initialized.currentVariables, data.schemaOrgData);
 		if (noteContentField.value.length < oldContent.length) {
 			noteContentField.value = oldContent;
-			setClipBoxFill({ text: oldContent, part: false });
+			setClipBoxFill({ text: oldContent });
 		}
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
 	} catch (error) {
@@ -1367,7 +1367,7 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		noteContentField.value = oldContent;
 		if (noteNameField && oldName !== undefined) noteNameField.value = oldName;
 		// keepBox leaves the box alone, so this only puts back a box that was whole: Try again must not take it for an edit.
-		if (!keepBox) setClipBoxFill({ text: oldContent, part: false });
+		if (!keepBox) setClipBoxFill({ text: oldContent });
 	}
 	return pageHtml;
 }

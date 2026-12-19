@@ -12,7 +12,6 @@ export let generalSettings: Settings = {
 	openBehavior: 'popup',
 	highlighterEnabled: true,
 	alwaysShowHighlights: false,
-	highlightBehavior: 'highlight-inline',
 	showMoreActionsButton: false,
 	interpreterModel: '',
 	models: [],
@@ -71,7 +70,6 @@ interface StorageData {
 	highlighter_settings?: {
 		highlighterEnabled?: boolean;
 		alwaysShowHighlights?: boolean;
-		highlightBehavior?: string;
 	};
 	reader_settings?: {
 		fontSize?: number;
@@ -126,7 +124,6 @@ export async function loadSettings(): Promise<Settings> {
 		openBehavior: 'popup',
 		highlighterEnabled: true,
 		alwaysShowHighlights: true,
-		highlightBehavior: 'highlight-inline',
 		interpreterModel: '',
 		models: [],
 		providers: [],
@@ -190,7 +187,6 @@ export async function loadSettings(): Promise<Settings> {
 			: (data.general_settings?.openBehavior ?? defaultSettings.openBehavior),
 		highlighterEnabled: data.highlighter_settings?.highlighterEnabled ?? defaultSettings.highlighterEnabled,
 		alwaysShowHighlights: data.highlighter_settings?.alwaysShowHighlights ?? defaultSettings.alwaysShowHighlights,
-		highlightBehavior: data.highlighter_settings?.highlightBehavior ?? defaultSettings.highlightBehavior,
 		interpreterModel: data.interpreter_settings?.interpreterModel || defaultSettings.interpreterModel,
 		models: sanitizedModels,
 		providers: sanitizedProviders,
@@ -243,8 +239,7 @@ export async function saveSettings(settings?: Partial<Settings>): Promise<void> 
 		},
 		highlighter_settings: {
 			highlighterEnabled: generalSettings.highlighterEnabled,
-			alwaysShowHighlights: generalSettings.alwaysShowHighlights,
-			highlightBehavior: generalSettings.highlightBehavior
+			alwaysShowHighlights: generalSettings.alwaysShowHighlights
 		},
 		interpreter_settings: {
 			interpreterModel: generalSettings.interpreterModel,
