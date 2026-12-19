@@ -92,20 +92,6 @@
 	"chooseTemplateFile": {
 		"message": "Choose template file"
 	},
-	"clipBehavior": {
-		"message": "Clip behavior"
-	},
-	"clipBehaviorDescription": {
-		"message": "Choose how highlighted content is saved to the note. Defines the $strong_start${{content}}$strong_end$ variable.",
-		"placeholders": {
-			"strong_end": {
-				"content": "</strong>"
-			},
-			"strong_start": {
-				"content": "<strong>"
-			}
-		}
-	},
 	"clipboardError": {
 		"message": "The clipper is not able to access your clipboard. Try the troubleshooting instructions here: $1",
 		"placeholders": {
@@ -360,9 +346,6 @@
 	"helpDescription": {
 		"message": "Learn how to use Web Clipper and get help troubleshooting."
 	},
-	"highlightInline": {
-		"message": "Highlight the page content"
-	},
 	"highlightPage": {
 		"message": "Highlight page"
 	},
@@ -518,9 +501,6 @@
 	},
 	"newTemplate": {
 		"message": "New template"
-	},
-	"noHighlights": {
-		"message": "Do nothing"
 	},
 	"noResults": {
 		"message": "No results found"
@@ -919,9 +899,6 @@
 	},
 	"removeVault": {
 		"message": "Remove vault"
-	},
-	"replaceContent": {
-		"message": "Replace the page content"
 	},
 	"reset": {
 		"message": "Reset"
