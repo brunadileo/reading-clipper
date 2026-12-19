@@ -25,6 +25,8 @@ export async function captureThroughApp(body: ReadingCaptureBody, send: NativeSe
 		...(body.note ? { note: body.note } : {}),
 		// READ-600: an app from before it ignores both.
 		...(body.text_part ? { textPart: true } : {}),
+		// READ-633
+		...(body.highlights ? { highlights: body.highlights } : {}),
 	};
 	try {
 		// READ-600: the page HTML can be large. Safari does not say how big a message to the app may be, and a server that

@@ -22,6 +22,11 @@ describe('captureThroughApp (READ-383)', () => {
 		expect(send).toHaveBeenCalledTimes(1);
 		expect(send.mock.calls[0][0]).toMatchObject({ html: '<p>a</p>', htmlCleaned: 1, textPart: true, text: '# A' });
 	});
+	it('hands over the highlights (READ-633)', async () => {
+		const send = vi.fn(async (_message: Record<string, unknown>) => ({ ok: true }));
+		await captureThroughApp({ ...body, highlights: [{ quote: 'a', note: 'n' }] }, send);
+		expect(send.mock.calls[0][0]).toMatchObject({ highlights: [{ quote: 'a', note: 'n' }] });
+	});
 	it('a message Safari refuses goes again without the HTML (READ-600)', async () => {
 		const send = vi.fn(async (message: Record<string, unknown>) => {
 			if ('html' in message) throw new Error('too big');

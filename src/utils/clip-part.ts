@@ -22,12 +22,11 @@ export function changeBox(read: () => string, change: () => void): void {
 	if (before && untouched && read() !== before.text) fill = { ...before, text: read(), answered: true };
 }
 
-/** Pure: the fill holds only a part when the reader had text selected, or when highlights take the page's place. */
+/** Pure: the fill holds only a part when highlights take the page's place. */
 export function fillIsPart(
 	variables: Record<string, string>,
 	settings: { highlighterEnabled: boolean; highlightBehavior: string }
 ): boolean {
-	if ((variables['{{selection}}'] ?? '').trim()) return true;
 	return settings.highlighterEnabled && settings.highlightBehavior === 'replace-content' && !!variables['{{highlights}}'];
 }
 

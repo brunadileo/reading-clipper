@@ -5,10 +5,8 @@ const off = { highlighterEnabled: false, highlightBehavior: 'replace-content' };
 const on = { highlighterEnabled: true, highlightBehavior: 'replace-content' };
 
 describe('a part on purpose (READ-600)', () => {
-	it('a selection is a part', () => {
-		expect(fillIsPart({ '{{selection}}': 'some words' }, off)).toBe(true);
-		expect(fillIsPart({ '{{selection}}': ' ' }, off)).toBe(false);
-		expect(fillIsPart({}, off)).toBe(false);
+	it('a selection is a highlight, not a part: the whole page is saved (READ-633)', () => {
+		expect(fillIsPart({ '{{selection}}': 'some words' }, off)).toBe(false);
 	});
 	it('highlights are a part only when they take the place of the page', () => {
 		const v = { '{{highlights}}': '[{"text":"a"}]' };

@@ -4,6 +4,7 @@
 // from this popup/content-script context.
 import browser from './browser-polyfill';
 import { MAX_PAGE_HTML_CHARS } from './page-html';
+import type { PageHighlight } from './page-highlights';
 import { isTransientSend } from './sync-core';
 
 export interface ReadingCaptureBody {
@@ -30,6 +31,8 @@ export interface ReadingCaptureBody {
 	html_cleaned?: 1;
 	// READ-600: true when the reader cut or edited the text, which the server then keeps as it is.
 	text_part?: true;
+	// READ-633: what was marked on the page. The server stores each as a highlight of the item.
+	highlights?: PageHighlight[];
 }
 
 // READ-581 adds the five social networks.
@@ -52,6 +55,7 @@ export interface BuildReadingCaptureBodyParams {
 	tags?: string[];
 	html?: string;
 	textPart?: boolean;
+	highlights?: PageHighlight[];
 }
 
 export const MAX_READING_NOTE_CHARS = 10000;
@@ -130,6 +134,7 @@ export function buildReadingCaptureBody(params: BuildReadingCaptureBodyParams): 
 		body.html = params.html;
 		body.html_cleaned = 1;
 	}
+	if (params.highlights?.length) body.highlights = params.highlights;
 
 	return body;
 }

@@ -150,7 +150,6 @@ export async function initializePageContent(
 
 		let selectedMarkdown = '';
 		if (selectedHtml) {
-			content = selectedHtml;
 			selectedMarkdown = createMarkdownContent(selectedHtml, currentUrl);
 		}
 
