@@ -205,6 +205,7 @@ const pageInit = (): RequestInit => ({ credentials: 'include', headers: { Accept
 export function threadsSource(): ListSource {
 	return {
 		service: 'threads',
+		resendPictures: true,
 		async lists(deps) {
 			// Kept for the run: the tokens come from the /saved HTML.
 			let tokens: { dtsg: string | null; lsd: string | null } | null = null;

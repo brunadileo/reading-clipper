@@ -552,6 +552,7 @@ export function xSource(): XSource {
 
 	return {
 		service: 'x',
+		resendPictures: true,
 		threadsMissed: () => missed,
 		async lists(deps) {
 			const state = await loadState(deps.store, 'x');

@@ -9,6 +9,9 @@ export const LIST_FIRST_RUN_POSTS = 100;
 export const LIST_PAGE_DELAY_MS = 2500;
 export const LIST_SEND_GAP_MS = 1000;
 export const LIST_STOP_AFTER_KNOWN = 3;
+// READ-632: how many of the newest saved posts are looked at when they are sent once more for their pictures.
+export const LIST_RESEND_POSTS = 30;
+const LIST_RESEND_MAX_PAGES = 10;
 // An owed page that fails this many runs in a row, while the list's newest page works, is given up.
 export const LIST_RESUME_MAX_FAILS = 3;
 
@@ -42,6 +45,8 @@ export interface ListSource {
 	// here must not lose the post: return it unchanged instead of throwing.
 	finishPost?(deps: SyncDeps, post: SyncPost): Promise<SyncPost>;
 	firstRunPosts?: number;
+	// READ-632: posts saved before pictures were sent go once more, one time per network.
+	resendPictures?: boolean;
 	pageDelayMs?: number;
 }
 
@@ -133,6 +138,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	let firstFetch = true;
 	let firstSend = true;
 	let ranKeys: string[] | null = null;
+	let ranLists: SyncList[] = [];
 
 	/** Reads one list: its own pass, then every page an earlier run still owes. Returns the first plain error; a stop that ends the run throws. */
 	const readList = async (list: SyncList): Promise<SyncStop | null> => {
@@ -302,6 +308,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	try {
 		const lists = await source.lists(deps);
 		ranKeys = lists.map((l) => l.key);
+		ranLists = lists;
 		let firstError: SyncStop | null = null;
 		// One list failing must not keep the others from running.
 		for (const list of lists) {
@@ -322,6 +329,50 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 		else state.lastError = stop.message;
 	}
 	if (state.unfinished && state.unfinished.length > MAX_KNOWN_IDS) state.unfinished = state.unfinished.slice(-MAX_KNOWN_IDS);
+	/**
+	 * READ-632: once per network, the newest known posts that have pictures go to Lazy Reader again, which adds them
+	 * to the saved post. A failure leaves the rest for the next sync and does not fail this one.
+	 */
+	const resend = async (lists: SyncList[]): Promise<void> => {
+		if (!knownBefore.size) { state.picturesResent = true; return; }
+		const done = new Set(state.picturesResentIds ?? []);
+		const looked = new Set<string>();
+		// A folder holds only part of what is saved, and can be old: the whole lists are read first.
+		const inOrder = [...lists].sort((a, b) => Number(a.key.startsWith('folder:')) - Number(b.key.startsWith('folder:')));
+		for (const list of inOrder) {
+			let cursor: string | null = null;
+			for (let pages = 0; pages < LIST_RESEND_MAX_PAGES && looked.size < LIST_RESEND_POSTS; pages++) {
+				await deps.sleep(pageDelay);
+				const page: ListPage = await list.fetchPage(cursor);
+				for (const found of page.posts) {
+					if (looked.size >= LIST_RESEND_POSTS) break;
+					if (!knownBefore.has(found.id) || looked.has(found.id)) continue;
+					looked.add(found.id);
+					if (done.has(found.id)) continue;
+					const post = source.finishPost ? await source.finishPost(deps, found) : found;
+					if (!post.images?.length) continue;
+					await deps.sleep(LIST_SEND_GAP_MS);
+					const sent = await sendWithRetry(deps, post, post.text);
+					// Refused for this post itself: it would be refused again.
+					if (!sent.ok && sent.status !== 400 && sent.status !== 413 && sent.status !== 422) return;
+					done.add(post.id);
+					state.picturesResentIds = [...done];
+					await saveState(deps.store, service, state);
+				}
+				cursor = page.next;
+				if (cursor === null) break;
+			}
+		}
+		state.picturesResent = true;
+		delete state.picturesResentIds;
+	};
+	if (source.resendPictures && kind === 'sync' && !out.stopped && !state.picturesResent) {
+		try {
+			await resend(ranLists);
+		} catch {
+			// The next sync goes on from the ids already sent.
+		}
+	}
 	state.running = false;
 	state.lastRunAt = deps.now();
 	state.lastResult = `${out.sent} saved`;
