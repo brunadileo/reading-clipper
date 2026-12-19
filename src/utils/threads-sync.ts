@@ -159,11 +159,13 @@ function parseEdge(edge: any): SyncPost | null {
 	const url = postUrl(main);
 	if (!url) return null;
 	const user = nameOf(main);
-	const multi = posts.length > 1;
-	const joined = posts
+	// The author's own only: another user's post in the thread is not the post.
+	const own = posts.filter((p) => nameOf(p) === user);
+	const multi = own.length > 1;
+	const joined = own
 		.map((p) => {
 			const c = captionOf(p);
-			return c && multi && nameOf(p) ? `@${nameOf(p)}: ${c}` : c;
+			return c && multi && user ? `@${user}: ${c}` : c;
 		})
 		.filter(Boolean)
 		.join('\n\n');
@@ -181,8 +183,7 @@ function parseEdge(edge: any): SyncPost | null {
 	const link = str(info?.link_preview_attachment?.url).trim();
 	if (link) text += `\n\nLink: ${link}`;
 	const title = titleFrom(captionOf(main), user ? `Thread by @${user}` : 'Threads post');
-	// The author's own only: another user's post in the thread is not the post.
-	const images = posts.filter((p) => nameOf(p) === user).flatMap(picturesOf);
+	const images = own.flatMap(picturesOf);
 	return { id, url, title, siteName: THREADS.siteName, text: text.trim(), ...(images.length ? { images } : {}) };
 }
 

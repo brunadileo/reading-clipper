@@ -48,6 +48,13 @@ describe('pictures of a saved post', () => {
 		expect(post.images).toEqual(['https://cdn.example/a.jpg', 'https://cdn.example/c.jpg']);
 	});
 
+	it("Threads: another user's words are not the post", () => {
+		const post = threads(threadsPost('ana', { caption: { text: 'ana one' } }), threadsPost('bob', { caption: { text: 'bob says' } }), threadsPost('ana', { caption: { text: 'ana two' } }));
+		expect(post.text).toContain('ana one');
+		expect(post.text).toContain('ana two');
+		expect(post.text).not.toContain('bob');
+	});
+
 	it('LinkedIn: the embedded picture, at its widest', () => {
 		const post = parseEntity({
 			trackingUrn: 'urn:li:activity:1',
