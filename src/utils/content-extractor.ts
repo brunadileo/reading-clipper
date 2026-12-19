@@ -14,6 +14,7 @@ interface ContentResponse {
 	schemaOrgData: any;
 	fullHtml: string;
 	highlights: AnyHighlightData[];
+	selectedContext?: { prefix: string; suffix: string };
 	title: string;
 	author: string;
 	description: string;

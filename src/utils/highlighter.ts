@@ -871,7 +871,7 @@ function getTextOffset(container: Element, targetNode: Node, targetOffset: numbe
 
 // Capture ~64 chars of text on each side of a highlight within its block, used
 // to pick the right occurrence when re-anchoring by text across DOMs.
-const TEXT_QUOTE_CONTEXT_LENGTH = 64;
+export const TEXT_QUOTE_CONTEXT_LENGTH = 64;
 
 export function createTextQuoteAnchor(container: Element, startOffset: number, endOffset: number): TextQuoteAnchor | undefined {
 	const text = container.textContent || '';
@@ -1087,6 +1087,11 @@ function commitHighlightChanges() {
 	applyHighlights();
 	saveHighlights();
 	updateHighlighterMenu();
+}
+
+// READ-633: the whole records, for the save: their group, note and the words around them.
+export function getHighlightRecords(): AnyHighlightData[] {
+	return highlights;
 }
 
 export function getHighlights(): string[] {

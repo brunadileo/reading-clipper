@@ -726,7 +726,7 @@ async function refreshFields(tabId: number, { checkTemplateTriggers = true, rebu
 		marked = [];
 		if (extractedData) {
 			const currentUrl = tab.url;
-			marked = pageHighlights(extractedData.highlights || [], extractedData.selectedHtml, currentUrl || '');
+			marked = pageHighlights(extractedData.highlights || [], extractedData.selectedHtml, extractedData.selectedContext);
 
 			const initializedContent = await initializePageContent(
 				extractedData.content,
@@ -1346,7 +1346,7 @@ async function refreshContentWithScroll(noteContentField: HTMLTextAreaElement, n
 		pageHtml = data.pageHtml ?? '';
 		const tab = await getTabInfo(currentTabId);
 		// READ-633: read again, so what was marked after the popup opened goes too.
-		marked = pageHighlights(data.highlights || [], data.selectedHtml, tab.url || '');
+		marked = pageHighlights(data.highlights || [], data.selectedHtml, data.selectedContext);
 		if (keepBox) return pageHtml;
 		const initialized = await initializePageContent(
 			data.content, data.selectedHtml, data.extractedContent, tab.url || '',
