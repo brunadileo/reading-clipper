@@ -352,7 +352,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 					const post = source.finishPost ? await source.finishPost(deps, found) : found;
 					if (!post.images?.length) continue;
 					await deps.sleep(LIST_SEND_GAP_MS);
-					const sent = await sendWithRetry(deps, post, post.text);
+					const sent = await sendWithRetry(deps, { ...post, resend: true }, post.text);
 					// Refused for this post itself: it would be refused again.
 					if (!sent.ok && sent.status !== 400 && sent.status !== 413 && sent.status !== 422) return;
 					done.add(post.id);

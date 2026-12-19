@@ -116,6 +116,8 @@ export interface SyncPost {
 	tags?: string[];
 	// READ-632: the post's own pictures; the server reads the words on them.
 	images?: string[];
+	// READ-632: sent again for its pictures; the server creates nothing for it.
+	resend?: boolean;
 }
 
 export const MAX_ATTEMPTS = 3;

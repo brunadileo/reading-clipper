@@ -490,10 +490,14 @@ describe('the newest saved posts are sent once more for their pictures (READ-632
 			return { ...page, posts: page.posts.map((p) => (p.id === 'p1' ? p : { ...p, ...pics })) };
 		} };
 		const { deps, store, sent } = makeDeps({ route: () => undefined, store: known() });
+		const marks: unknown[] = [];
+		const send = deps.send;
+		deps.send = async (p, ...rest) => { marks.push(p.resend); return send(p, ...rest); };
 		const r = await runListSync(deps, resend([list]), 'sync');
 		expect(sent.map((s) => s.id)).toEqual(all.slice(0, 30).filter((id) => id !== 'p1'));
 		expect(r).toEqual({ sent: 0, stopped: null, message: null });
 		expect(store.data[KEY].picturesResent).toBe(true);
+		expect(marks).toEqual(Array(29).fill(true));
 		sent.length = 0;
 		await runListSync(deps, resend([list]), 'sync');
 		expect(sent).toEqual([]);

@@ -65,6 +65,7 @@ function makeDeps(service: SyncService): SyncDeps {
 				via: service === 'youtube' ? undefined : `${service}-saved`,
 				tags: post.tags,
 				images: post.images,
+				resend: post.resend,
 			});
 			return postCapture(body, settings.captureUrl, settings.token);
 		},
