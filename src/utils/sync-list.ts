@@ -47,6 +47,8 @@ export interface ListSource {
 	firstRunPosts?: number;
 	// READ-632: posts saved before pictures were sent go once more, one time per network.
 	resendPictures?: boolean;
+	// Called before that resend, which is not part of what the run reports.
+	beforeResend?(): void;
 	pageDelayMs?: number;
 }
 
@@ -368,6 +370,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	};
 	if (source.resendPictures && kind === 'sync' && !out.stopped && !state.picturesResent) {
 		try {
+			source.beforeResend?.();
 			await resend(ranLists);
 		} catch {
 			// The next sync goes on from the ids already sent.
