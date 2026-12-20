@@ -7,7 +7,9 @@ import { isSafeFetchUrl } from './full-text-check';
 import { FEED_WINDOW_CAP_MS, isCheckPageTitle, pickFeedText, type FeedTabSnapshot } from './feed-read';
 import { isOwnPageSender } from './sync-schedule';
 import { readYouTubeTranscript } from './youtube-transcript';
-import { ensureOffscreen, offscreenSupported, releaseOffscreen } from './offscreen-doc';
+import { finishSupported } from './finish-support';
+import { contentToMarkdown, extractHtml, releaseHtmlReader } from './html-reader';
+import { withTimeout } from './with-timeout';
 import {
 	FINISH_ORIGINS, loadFinishState, runFinisher, saveFinishState, MAX_HTML_BYTES,
 	type FinisherDeps, type FinishTrigger, type PageText,
@@ -20,19 +22,6 @@ const EXTRACT_CAP_MS = 20_000;
 // mid-run closes the window on its next start.
 const OPEN_WINDOW_KEY = 'finish:openWindowId';
 
-/** Chrome builds only: the Firefox and Safari manifests have no offscreen permission. */
-export function finishSupported(): boolean {
-	return offscreenSupported();
-}
-
-export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-	let timer: ReturnType<typeof setTimeout>;
-	return Promise.race([
-		p,
-		new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms); }),
-	]).finally(() => clearTimeout(timer));
-}
-
 const store = {
 	async get(key: string) {
 		const r = await browser.storage.local.get(key);
@@ -44,18 +33,6 @@ const store = {
 };
 
 const c = () => chrome as any;
-
-// --- offscreen document (Defuddle needs a DOM) ---------------------------
-// Shared with the capture-token lookup (offscreen-doc.ts): taken on first use
-// in a run, let go when the run ends; it closes only when nobody else uses it.
-const OFFSCREEN_HOLDER = 'finish';
-
-async function askOffscreen(message: Record<string, unknown>): Promise<PageText> {
-	await ensureOffscreen(OFFSCREEN_HOLDER);
-	const res: any = await withTimeout(c().runtime.sendMessage({ target: 'offscreen', ...message }), EXTRACT_CAP_MS, 'Offscreen extraction');
-	if (!res?.ok) throw new Error(res?.error || 'Offscreen extraction failed');
-	return { text: String(res.text || ''), title: String(res.title || ''), pageHtml: String(res.pageHtml || '') };
-}
 
 // --- primary method: worker fetch with the browser's own cookies ----------
 export async function fetchPage(url: string) {
@@ -129,8 +106,8 @@ async function openForExtraction(url: string): Promise<PageText | null> {
 		await new Promise((r) => setTimeout(r, 1000));
 		const page = await withTimeout(extractFromTab(tabId), EXTRACT_CAP_MS, 'Page extraction');
 		if (!page || !page.content) return null;
-		const md = await askOffscreen({ action: 'contentToMarkdown', html: page.content, url: tab.url || url });
-		return { text: md.text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
+		const text = await contentToMarkdown(page.content, tab.url || url);
+		return { text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
 	} finally {
 		if (windowId !== undefined) await closeWindow(windowId);
 	}
@@ -193,7 +170,7 @@ export async function makeDeps(): Promise<FinisherDeps> {
 		fetchPage,
 		// READ-38: transcripts for waiting YouTube items, read in the worker with credentials omit.
 		readTranscript: (videoId) => readYouTubeTranscript(fetch, videoId),
-		extractHtml: (html, url) => askOffscreen({ action: 'extractHtml', html, url }),
+		extractHtml,
 		openForExtraction,
 		// READ-414: a followed site's feed behind a bot check.
 		readFeedInWindow,
@@ -211,7 +188,7 @@ export async function runFinish(trigger: FinishTrigger) {
 		try {
 			return await runFinisher(await makeDeps(), trigger);
 		} finally {
-			await releaseOffscreen(OFFSCREEN_HOLDER);
+			await releaseHtmlReader();
 		}
 	})();
 	try {

@@ -19,7 +19,9 @@
 	],
 	"optional_host_permissions": [
 		"https://substack.com/*",
-		"https://*.substack.com/*"
+		"https://*.substack.com/*",
+		"https://*/*",
+		"http://*/*"
 	],
 	"action": {
 		"default_popup": "popup.html",

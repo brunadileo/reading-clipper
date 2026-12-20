@@ -366,3 +366,39 @@ describe('pending push wake (READ-247)', () => {
 		expect(log).toEqual(['start:wake', 'end:wake']);
 	});
 });
+
+describe('a quiet run (the 5 minute check)', () => {
+	const failedSync = { frequency: 'hourly', defaultV: 2, lastRunAt: 5, lastFinishedAt: 6, lastSummary: 'Substack: failed, no answer' };
+	it('writes nothing to the schedule, so a failed sync stays in the status line', async () => {
+		const h = harness({ [SCHEDULE_KEY]: failedSync });
+		const log: string[] = [];
+		const r = await runSequence([job('finish', log)], h.deps, 'poll', { recordRun: false, quiet: true });
+		expect(r.ran).toEqual([{ id: 'finish', ok: true, message: 'ok' }]);
+		expect(h.store.data[SCHEDULE_KEY]).toEqual(failedSync);
+	});
+	it('runs under "Only when I press Sync now" too', async () => {
+		const h = harness({ [SCHEDULE_KEY]: { ...failedSync, frequency: 'manual' } });
+		const log: string[] = [];
+		expect((await runSequence([job('finish', log)], h.deps, 'poll', { quiet: true })).skipped).toBeNull();
+		expect(log).toEqual(['start:finish', 'end:finish']);
+	});
+	it('holds the lock against a sync, and is refused while one runs', async () => {
+		const h = harness();
+		const log: string[] = [];
+		let during: string | null = null;
+		const outer = job('outer', log, { run: async () => {
+			during = (await runSequence([job('inner', log)], h.deps, 'now')).skipped;
+			return 'ok';
+		} });
+		await runSequence([outer], h.deps, 'poll', { quiet: true });
+		expect(during).toBe('busy');
+		const sync = job('sync', log, { run: async () => {
+			during = (await runSequence([job('inner', log)], h.deps, 'poll', { quiet: true })).skipped;
+			return 'ok';
+		} });
+		during = null;
+		await runSequence([sync], h.deps, 'now');
+		expect(during).toBe('busy');
+		expect(log).toEqual([]);
+	});
+});

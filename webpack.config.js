@@ -178,6 +178,14 @@ module.exports = (env, argv) => {
 					path.resolve(__dirname, 'src/utils/sync-origins.store.ts')
 				)
 			] : []),
+			// Firefox reads fetched HTML in its background page; the others have a service worker
+			// without a DOM and ask the offscreen document (src/utils/html-reader.ts).
+			...(isFirefox ? [
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/]html-reader$/,
+					path.resolve(__dirname, 'src/utils/html-reader.firefox.ts')
+				)
+			] : []),
 			new CopyPlugin({
 				patterns: [
 					{ 

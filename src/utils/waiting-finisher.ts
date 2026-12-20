@@ -1,12 +1,12 @@
 // READ-181: finish "Waiting for full text" items from inside the user's own
-// signed-in Chrome. Pure rules with injected dependencies (like sync-core.ts);
+// signed-in browser. Pure rules with injected dependencies (like sync-core.ts);
 // the browser wiring is in waiting-runner.ts. The clipper only fetches links
 // that listWaiting returned for this user's token (plan choice 17), and never
 // reads, stores or sends a cookie.
 import { checkFullText, isSafeFetchUrl, pickBestText } from './full-text-check';
 import { FEED_MAX_ROUNDS, feedTextFits } from './feed-read';
 import { fitReadingText } from './reading-sender';
-import type { ProvideResult, WaitingApi, WaitingItem } from './waiting-api';
+import type { ProvideResult, WaitingApi, WaitingCode, WaitingItem } from './waiting-api';
 import { countWords, type SyncStore } from './sync-core';
 import type { TranscriptRead } from './youtube-sync';
 
@@ -27,13 +27,29 @@ export const FINISH_ORIGINS = ['https://*/*', 'http://*/*'];
 
 // 'push' = a wake from the server; 'wake-rerun' = the one rerun at the end of a
 // sequence that a wake found busy (no gap, the hourly per-item rule still applies).
-export type FinishTrigger = 'startup' | 'idle' | 'alarm' | 'now' | 'push' | 'wake-rerun';
+// 'poll' = the 5 minute check. It runs beside the sync schedule and must not be
+// felt by it: no gap of its own, and no trace in the time the gap is counted from.
+export type FinishTrigger = 'startup' | 'idle' | 'alarm' | 'now' | 'push' | 'wake-rerun' | 'poll';
+
+// The 5 minute check asks for saves only. Followed feeds stay on the sync schedule:
+// a site that turns the server away should not see this browser every 5 minutes.
+const POLL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript'];
+// After YouTube stops answering, the 5 minute check leaves videos alone this long.
+export const TRANSCRIPT_PAUSE_MS = 60 * 60 * 1000;
 
 export interface FinishState {
 	// null = default: on once a token is set.
 	enabled: boolean | null;
 	running: boolean;
+	// The last sign of life of every run but the 5 minute check. The gap between
+	// automatic runs is counted from here.
 	lastAttemptAt: number | null;
+	// The same for the 5 minute check, kept apart. In lastAttemptAt it would always be
+	// less than 10 minutes old, so the scheduled run would be refused every time, and
+	// followed feeds, which only that run asks for, would never be read again.
+	lastPollAt: number | null;
+	// When a run last gave up on YouTube transcripts because YouTube refused them or did not answer.
+	transcriptsOffAt: number | null;
 	lastRunAt: number | null;
 	lastResult: string | null;
 	lastError: string | null;
@@ -54,6 +70,8 @@ export const emptyFinishState = (): FinishState => ({
 	enabled: null,
 	running: false,
 	lastAttemptAt: null,
+	lastPollAt: null,
+	transcriptsOffAt: null,
 	lastRunAt: null,
 	lastResult: null,
 	lastError: null,
@@ -132,14 +150,21 @@ export function isEnabled(state: FinishState, hasToken: boolean): boolean {
 	return state.enabled ?? hasToken;
 }
 
+/** Pure: a run holds the stored lock. A run that died leaves the flag behind, so it counts only while fresh. */
+export function isFinishing(s: FinishState, now: number): boolean {
+	const lastSign = Math.max(s.lastAttemptAt ?? -Infinity, s.lastPollAt ?? -Infinity);
+	return s.running && now - lastSign < STALE_LOCK_MS;
+}
+
 /** Pure: should a run start now? */
 export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: boolean, now: number, hasAccess = true): FinishResult['skipped'] {
 	if (!hasToken) return 'no-token';
 	if (!hasAccess) return 'no-access';
 	if (trigger !== 'now' && !isEnabled(state, hasToken)) return 'disabled';
-	if (state.running && state.lastAttemptAt !== null && now - state.lastAttemptAt < STALE_LOCK_MS) return 'busy';
+	if (isFinishing(state, now)) return 'busy';
 	// A push wake or its rerun has no gap: the 20 s collect pause and the hourly per-item rule hold it back.
-	if (trigger !== 'now' && trigger !== 'wake-rerun' && trigger !== 'push') {
+	// The 5 minute check has none either: its own timer spaces it, and the per-item rule holds.
+	if (trigger !== 'now' && trigger !== 'wake-rerun' && trigger !== 'push' && trigger !== 'poll') {
 		if (state.lastAttemptAt !== null && now - state.lastAttemptAt < AUTO_MIN_GAP_MS) return 'throttled';
 	}
 	return null;
@@ -151,6 +176,16 @@ export function pruneAttempts<T>(attempts: Record<string, T>, items: WaitingItem
 	const out: Record<string, T> = {};
 	for (const [id, n] of Object.entries(attempts)) if (ids.has(id)) out[id] = n;
 	return out;
+}
+
+/**
+ * Pure: the tries to remember after the 5 minute check. Its list has no feeds, so an
+ * id that is missing may be a feed tried minutes ago; forgetting that try would let
+ * a push read the feed again within the hour. Older tries hold nothing back and go.
+ */
+export function pruneTriesAfterPoll(triedAt: Record<string, number>, items: WaitingItem[], now: number): Record<string, number> {
+	const recent = Object.entries(triedAt).filter(([, at]) => now - at < ITEM_RETRY_MS);
+	return { ...pruneAttempts(triedAt, items), ...Object.fromEntries(recent) };
 }
 
 /** Check a LazyReader answer; stop the run on 401, 429, 5xx or no answer. */
@@ -270,20 +305,33 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	result.skipped = shouldRun(trigger, state, hasToken, deps.now(), hasAccess);
 	if (result.skipped) return result;
 
+	const poll = trigger === 'poll';
+	const signOfLife = () => {
+		if (poll) state.lastPollAt = deps.now();
+		else state.lastAttemptAt = deps.now();
+	};
+	// The switch may be flipped in Settings while a run holds its copy of the state: the stored one wins.
+	const save = async () => {
+		state.enabled = (await loadFinishState(deps.store)).enabled;
+		await saveFinishState(deps.store, state);
+	};
+
 	state.running = true;
-	state.lastAttemptAt = deps.now();
-	await saveFinishState(deps.store, state);
+	signOfLife();
+	await save();
 
 	const limit = trigger === 'now' ? NOW_LIMIT : AUTO_LIMIT;
 	try {
-		const listed = await deps.api.list();
+		const listed = await (poll ? deps.api.list(POLL_CODES) : deps.api.list());
 		guard(listed);
 		if (!listed.ok) throw new StopRun('error', listed.error || 'Could not read the waiting list');
 		state.attempts = pruneAttempts(state.attempts, listed.items);
 		state.softMisses = pruneAttempts(state.softMisses ?? {}, listed.items);
-		state.triedAt = pruneAttempts(state.triedAt ?? {}, listed.items);
+		state.triedAt = poll
+			? pruneTriesAfterPoll(state.triedAt ?? {}, listed.items, deps.now())
+			: pruneAttempts(state.triedAt ?? {}, listed.items);
 		state.waitingCount = listed.items.length;
-		await saveFinishState(deps.store, state);
+		await save();
 
 		const settle = async (id: string, r: ProvideResult): Promise<void> => {
 			guard(r);
@@ -300,25 +348,27 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		// Transcript items only when this browser can read them; automatic runs
 		// (push included) leave an item alone for an hour after the last try.
 		const auto = trigger !== 'now';
+		const videosPaused = poll && state.transcriptsOffAt !== null && deps.now() - state.transcriptsOffAt < TRANSCRIPT_PAUSE_MS;
 		const todo = listed.items
-			.filter((i) => i.code !== 'needs_transcript' || !!deps.readTranscript)
+			.filter((i) => i.code !== 'needs_transcript' || (!!deps.readTranscript && !videosPaused))
 			.filter((i) => { const t = state.triedAt[i.id]; return !auto || t === undefined || deps.now() - t >= ITEM_RETRY_MS; })
 			.slice(0, limit);
 
 		let first = true;
 		let transcriptsOff = false;
+		const stopTranscripts = () => { transcriptsOff = true; state.transcriptsOffAt = deps.now(); };
 		let unclearInRow = 0;
 		for (const item of todo) {
 			if (!first) await deps.sleep(jitter(deps, 2000, 4000));
 			first = false;
 			// Heartbeat: a long run keeps its lock fresh (stale after 15 min).
-			state.lastAttemptAt = deps.now();
+			signOfLife();
 
 			// READ-414: a followed site's feed. Before the transcript branch; never touches attempts or markUnreadable.
 			if (item.code === 'needs_feed') {
 				state.triedAt[item.id] = deps.now();
 				if (await readFeed(deps, item)) result.finished++; else result.retryLater++;
-				await saveFinishState(deps.store, state);
+				await save();
 				continue;
 			}
 
@@ -341,7 +391,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 							text = t.text;
 							videoTitle = cleanTitle(t.title, item.url);
 							channel = (t.author ?? '').trim();
-							if (t.blocked) { definite = false; transcriptsOff = true; result.transcriptsBlocked = true; }
+							if (t.blocked) { definite = false; stopTranscripts(); result.transcriptsBlocked = true; }
 							else if (t.transient) definite = false;
 						} catch {
 							definite = false;
@@ -349,7 +399,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 						// Two unclear answers in a row look like an outage: stop reading for this run.
 						// One alone may be this video, so the next item still gets its read.
 						if (definite || text) unclearInRow = 0;
-						else if (!transcriptsOff && ++unclearInRow >= 2) transcriptsOff = true;
+						else if (!transcriptsOff && ++unclearInRow >= 2) stopTranscripts();
 						if (!definite && !text && !result.transcriptsBlocked) {
 							const misses = (state.softMisses![item.id] ?? 0) + 1;
 							if (misses >= SOFT_MISSES_PER_ATTEMPT) {
@@ -360,7 +410,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 					}
 					if (text) {
 						await settle(item.id, await deps.api.provideText(item.id, fitReadingText(text), videoTitle, channel || undefined));
-						await saveFinishState(deps.store, state);
+						await save();
 						continue;
 					}
 					// Only a definite answer (no captions, too short, cannot be played, no video id) costs an attempt.
@@ -375,7 +425,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				} else {
 					result.retryLater++;
 				}
-				await saveFinishState(deps.store, state);
+				await save();
 				continue;
 			}
 			state.triedAt[item.id] = deps.now();
@@ -385,7 +435,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				const r = await deps.api.markUnreadable(item.id);
 				guard(r);
 				if (r.ok) { delete state.attempts[item.id]; result.unreadable++; } else result.retryLater++;
-				await saveFinishState(deps.store, state);
+				await save();
 				continue;
 			}
 
@@ -399,12 +449,12 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				} else {
 					result.retryLater++;
 				}
-				await saveFinishState(deps.store, state);
+				await save();
 				continue;
 			}
 			// The server judges teaser or whole; a teaser comes back as members_only.
 			await settle(item.id, await deps.api.provideText(item.id, fitReadingText(text), title, undefined, pageHtml || undefined));
-			await saveFinishState(deps.store, state);
+			await save();
 		}
 		state.lastError = null;
 	} catch (e) {
@@ -415,7 +465,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	state.running = false;
 	state.lastRunAt = deps.now();
 	state.lastResult = `${result.finished} finished, ${result.membersOnly} members only, ${result.unreadable} could not be opened`;
-	await saveFinishState(deps.store, state);
+	await save();
 	return result;
 }
 
@@ -434,7 +484,7 @@ function finishStatusLine(s: FinishState, hasToken: boolean, now: number, hasAcc
 	if (!hasToken) return 'Connect to Lazy Reader first (see Connection).';
 	if (!hasAccess) return 'Off until you allow access to the sites you save from.';
 	if (!isEnabled(s, hasToken)) return 'Off';
-	if (s.running && s.lastAttemptAt !== null && now - s.lastAttemptAt < STALE_LOCK_MS) return 'Finishing...';
+	if (isFinishing(s, now)) return 'Finishing...';
 	const waiting = s.waitingCount === null ? '' : `${s.waitingCount} waiting, `;
 	if (s.lastError) return `${waiting}last run failed: ${s.lastError}`;
 	if (s.lastRunAt === null) return `${waiting}no run yet`;

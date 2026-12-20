@@ -64,7 +64,7 @@ export function isDue(freq: SyncFrequency, lastRunAt: number | null, now: number
  */
 export const manualOnly = (manual: boolean, isOn: () => Promise<boolean>) => async (): Promise<boolean> => manual && (await isOn());
 
-export type SequenceTrigger = 'alarm' | 'startup' | 'idle' | 'now' | 'older' | 'finish-now' | 'finish-push';
+export type SequenceTrigger = 'alarm' | 'startup' | 'idle' | 'now' | 'older' | 'finish-now' | 'finish-push' | 'poll';
 
 export interface ScheduleState {
 	frequency: SyncFrequency;
@@ -136,6 +136,8 @@ let inFlight = false;
  * A press ('now', 'older', 'finish-now') ignores a stored running flag left by a dead run (READ-345);
  * only the in-memory lock stops it.
  * recordRun false (Load older, web Finish now) leaves the schedule's clock alone.
+ * quiet (the 5 minute check) takes the lock and writes nothing to the schedule: its
+ * status line is about syncs, and a failed one must not be replaced minutes later.
  * wakeJob: when a push wake arrived during the run (PENDING_WAKE_KEY), it runs
  * once more at the end, so items the run itself parked are not left for the next hour.
  */
@@ -143,7 +145,7 @@ export async function runSequence(
 	jobs: SyncJob[],
 	deps: SequenceDeps,
 	trigger: SequenceTrigger,
-	opts: { recordRun?: boolean; wakeJob?: SyncJob } = {},
+	opts: { recordRun?: boolean; quiet?: boolean; wakeJob?: SyncJob } = {},
 ): Promise<SequenceResult> {
 	const out: SequenceResult = { skipped: null, ran: [] };
 	if (inFlight) { out.skipped = 'busy'; return out; }
@@ -167,11 +169,12 @@ export async function runSequence(
 		if (active.length === 0) { out.skipped = 'nothing-to-run'; return out; }
 
 		const record = opts.recordRun ?? true;
+		const save = async () => { if (!opts.quiet) await saveSchedule(deps.store, state); };
 		state.running = true;
 		state.lastAttemptAt = now;
 		if (record) state.lastRunAt = now;
 		state.step = { index: 1, total: active.length, name: active[0].name };
-		await saveSchedule(deps.store, state);
+		await save();
 
 		const lines: string[] = [];
 		for (let i = 0; i < active.length; i++) {
@@ -179,7 +182,7 @@ export async function runSequence(
 			if (i > 0) await deps.sleep(JOB_PAUSE_MS);
 			state.step = { index: i + 1, total: active.length, name: job.name };
 			state.lastAttemptAt = deps.now();
-			await saveSchedule(deps.store, state);
+			await save();
 			try {
 				const message = await job.run();
 				out.ran.push({ id: job.id, ok: true, message });
@@ -206,9 +209,10 @@ export async function runSequence(
 		state.step = null;
 		state.lastFinishedAt = deps.now();
 		state.lastSummary = lines.join('. ');
-		await saveSchedule(deps.store, state);
+		await save();
 		return out;
 	} catch (e) {
+		if (opts.quiet) return out;
 		// Storage failed mid-run: release the stored flag best-effort.
 		try {
 			const s = await loadSchedule(deps.store);

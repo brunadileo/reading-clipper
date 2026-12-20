@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // The seam: runSequence is replaced by a recorder, and the service runners by spies,
 // so runOne's choice of jobs, order, options and run kinds can be read directly.
@@ -41,6 +41,7 @@ vi.mock('./medium-runner', () => ({
 }));
 const listeners: Array<(req: unknown, sender: unknown, send: (r?: any) => void) => unknown> = [];
 let ownPage = true;
+let finishes = true;
 vi.mock('./browser-polyfill', () => ({
 	default: {
 		storage: { local: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } },
@@ -50,14 +51,14 @@ vi.mock('./browser-polyfill', () => ({
 		},
 	},
 }));
+vi.mock('./finish-support', () => ({ finishSupported: () => finishes }));
 vi.mock('./waiting-runner', async (orig) => ({
 	...(await orig<typeof import('./waiting-runner')>()),
 	ownPageSender: () => ownPage,
-	finishSupported: () => true,
 	runFinish: vi.fn(async (kind: string) => { calls.push(`finish:${kind}`); return { finished: 0, membersOnly: 0, unreadable: 0 }; }),
 }));
 
-import { initSyncRunner, isRowSyncRequest, listLine, runOne } from './sync-runner';
+import { initSyncRunner, isRowSyncRequest, listLine, POLL_ALARM, runOne, SYNC_ALARM } from './sync-runner';
 
 beforeEach(() => { calls.length = 0; seq.length = 0; ownPage = true; });
 
@@ -144,5 +145,63 @@ describe('message handler (READ-250)', () => {
 		ownPage = false;
 		expect(send({ action: 'syncRun', service: 'youtube', kind: 'now' }).handled).toBeUndefined();
 		expect(seq.length).toBe(before);
+	});
+});
+
+describe('the 5 minute check', () => {
+	/** chrome.alarms with what it holds, and a way to fire one. */
+	function fakeAlarms(existing: string[] = []) {
+		const held = new Map<string, any>(existing.map((name) => [name, { name }]));
+		let onAlarm: (alarm: { name: string }) => unknown = () => undefined;
+		const created: string[] = [];
+		vi.stubGlobal('chrome', { alarms: {
+			get: async (name: string) => held.get(name),
+			clear: async (name: string) => held.delete(name),
+			create: (name: string, info: unknown) => { created.push(name); held.set(name, info); },
+			onAlarm: { addListener: (fn: typeof onAlarm) => { onAlarm = fn; } },
+		} });
+		return { held, created, fire: (name: string) => onAlarm({ name }) };
+	}
+	const settled = () => new Promise((r) => setTimeout(r, 0));
+	afterEach(() => { vi.unstubAllGlobals(); finishes = true; });
+
+	it('gets its own alarm every 5 minutes, beside the sync alarm', async () => {
+		const a = fakeAlarms();
+		initSyncRunner();
+		await settled();
+		expect(a.held.get(POLL_ALARM)).toEqual({ periodInMinutes: 5 });
+		expect(a.held.has(SYNC_ALARM)).toBe(true);
+	});
+	it('leaves an alarm that is already there alone, so a restart does not push it out', async () => {
+		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);
+		initSyncRunner();
+		await settled();
+		expect(a.created).toEqual([]);
+	});
+	it('is not created in a build that cannot finish', async () => {
+		finishes = false;
+		const a = fakeAlarms();
+		initSyncRunner();
+		await settled();
+		expect(a.created).toEqual([SYNC_ALARM]);
+	});
+	it('runs the finish job alone as a poll, under the lock, leaving the schedule as it was', async () => {
+		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);
+		initSyncRunner();
+		await a.fire(POLL_ALARM);
+		expect(seq).toHaveLength(1);
+		expect(seq[0].trigger).toBe('poll');
+		expect(seq[0].jobs.map((j) => j.id)).toEqual(['finish']);
+		expect(seq[0].opts).toMatchObject({ quiet: true, recordRun: false });
+		await seq[0].jobs[0].run();
+		expect(calls).toEqual(['finish:poll']);
+	});
+	it('puts the sync alarm back when that one fired, and was refused, during the check', async () => {
+		const a = fakeAlarms([POLL_ALARM]);
+		initSyncRunner();
+		await settled();
+		a.held.delete(SYNC_ALARM);
+		await a.fire(POLL_ALARM);
+		expect(a.held.has(SYNC_ALARM)).toBe(true);
 	});
 });

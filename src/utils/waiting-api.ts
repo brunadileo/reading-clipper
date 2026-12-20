@@ -20,6 +20,8 @@ import { isTransientSend } from './sync-core';
 
 export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
+const ALL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript', 'needs_feed'];
+
 export interface WaitingItem {
 	id: string;
 	url: string;
@@ -45,7 +47,8 @@ export interface ProvideResult {
 }
 
 export interface WaitingApi {
-	list(): Promise<ListResult>;
+	/** The waiting saves and feeds. `codes` narrows what is asked for; without it, everything. */
+	list(codes?: readonly WaitingCode[]): Promise<ListResult>;
 	// READ-600: html is the page the text was read from (page-html.ts), kept by the server as the save's original.
 	provideText(itemId: string, text: string, title?: string, publisher?: string, html?: string): Promise<ProvideResult>;
 	markUnreadable(itemId: string): Promise<ProvideResult>;
@@ -107,9 +110,9 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 	const bad = { ok: false, status: 401, error: 'Missing capture URL or token' };
 	const missing = !token || !listUrl || !provideUrl || !provideFeedUrl;
 	return {
-		async list() {
+		async list(codes = ALL_CODES) {
 			if (missing) return { ...bad, items: [] };
-			const r = await post(fetchFn, listUrl!, token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'] });
+			const r = await post(fetchFn, listUrl!, token, { codes });
 			return { ok: r.ok, status: r.status, items: r.ok ? parseWaitingItems(r.json) : [], error: r.error };
 		},
 		async provideText(itemId, text, title, publisher, html) {

@@ -3,7 +3,7 @@
 import browser from '../utils/browser-polyfill';
 import { describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, isEnabled, loadFinishState } from '../utils/waiting-finisher';
 import { setText } from '../utils/set-text';
-import { offscreenSupported } from '../utils/offscreen-doc';
+import { finishSupported } from '../utils/finish-support';
 import { describePushStatus, loadPushState } from '../utils/clipper-push';
 import { loadReadingSettings } from '../utils/storage-utils';
 
@@ -44,8 +44,8 @@ async function refresh(): Promise<void> {
 export function initializeFinishSettings(): void {
 	const toggle = document.getElementById('finish-toggle') as HTMLInputElement | null;
 	if (!toggle) return;
-	// Needs the offscreen document. Without it sync-settings.ts hides the row, before it numbers them.
-	if (!offscreenSupported()) return;
+	// A build that cannot finish has no row: sync-settings.ts hides it, before it numbers them.
+	if (!finishSupported()) return;
 	const status = document.getElementById('finish-status');
 	const allow = document.getElementById('finish-allow') as HTMLButtonElement | null;
 	// permissions.request has to run inside the click, before any await.
@@ -73,7 +73,7 @@ export function initializeFinishSettings(): void {
 		});
 	});
 	browser.storage.onChanged.addListener((_c, area) => { if (area === 'local') void refresh(); });
-	// The grant can also change from chrome://extensions.
+	// The grant can also change from the browser's own page for extensions.
 	browser.permissions.onAdded?.addListener(() => void refresh());
 	browser.permissions.onRemoved?.addListener(() => void refresh());
 	void refresh();
