@@ -84,7 +84,7 @@ For Safari: `npm run build:safari` makes the web part of the extension that ship
 
 The store packages save pages and carry none of the experimental syncs. `npm run build:store` makes the Chrome Web Store and Edge zip, `npm run build:firefox:store` the Firefox Add-ons zip (`dist_firefox_store/`, zip in `builds/`). `npm run check:store` builds both and checks them.
 
-To reproduce the Firefox Add-ons package from its source zip (Node 26.14.0, npm 11.21.3): `npm ci && npm run build:firefox:store`.
+To reproduce the Firefox Add-ons package from its source zip (Node 26.15.1, npm 11.21.3): `npm ci && npm run build:firefox:store`.
 
 ### Run tests
 
