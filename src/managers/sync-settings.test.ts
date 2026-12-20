@@ -12,7 +12,10 @@ vi.mock('../utils/browser-polyfill', () => ({
 
 vi.mock('../utils/offscreen-doc', () => ({ offscreenSupported: () => true }));
 
-import { initializeSyncSettings, switchOnQuestion } from './sync-settings';
+import browser from '../utils/browser-polyfill';
+import { emptyState } from '../utils/sync-core';
+import { CUT_OFF } from '../utils/sync-schedule';
+import { describeSyncStatus, initializeSyncSettings, switchOnQuestion } from './sync-settings';
 
 describe('switch-on cost question', () => {
 	it('is asked for Medium, Instagram and a never-run YouTube, not for Substack', () => {
@@ -94,5 +97,36 @@ describe('switch-on request contents', () => {
 		t.dispatchEvent(new Event('change'));
 		expect(h.order[0]).toBe('request');
 		expect(h.lastRequest).toEqual({ origins: ['https://www.youtube.com/*'], permissions: ['cookies'] });
+	});
+});
+
+describe('a sync that died while Settings is open', () => {
+	it('"Syncing..." goes away by itself, and its buttons work again', async () => {
+		vi.useFakeTimers({ now: 1_000_000 });
+		const saved: Record<string, unknown> = {
+			'sync:alive': { since: 999_000, at: 1_000_000 },
+			'sync:schedule': { frequency: 'hourly', defaultV: 2, running: true, lastAttemptAt: 999_500, step: { index: 2, total: 6, name: 'Instagram' } },
+			'sync:instagram': { ...emptyState(), enabled: true, running: true, lastAttemptAt: 999_500 },
+		};
+		const get = vi.mocked(browser.storage.local.get).mockImplementation(async (key: any) => ({ [key]: saved[key] }));
+		document.body.innerHTML = '<select id="sync-frequency"></select><button id="sync-all-now"></button><div id="sync-schedule-status"></div>'
+			+ '<div class="checkbox-container"><input type="checkbox" id="sync-instagram-toggle"/></div><button id="sync-instagram-older"></button><button id="sync-instagram-run"></button><div id="sync-instagram-status"></div>';
+		const text = (id: string) => document.getElementById(id)!.textContent;
+		const run = document.getElementById('sync-instagram-run') as HTMLButtonElement;
+		try {
+			initializeSyncSettings();
+			await vi.advanceTimersByTimeAsync(0);
+			expect([text('sync-schedule-status'), text('sync-instagram-status'), run.disabled]).toEqual(['2 of 6: Instagram', 'Syncing...', true]);
+			await vi.advanceTimersByTimeAsync(90_000);
+			expect([text('sync-schedule-status'), text('sync-instagram-status'), run.disabled]).toEqual([CUT_OFF, CUT_OFF, false]);
+		} finally {
+			get.mockImplementation(async () => ({}));
+			vi.useRealTimers();
+		}
+	});
+	it('a row is syncing only while the run that set it is the one that goes on', () => {
+		const row = { ...emptyState(), enabled: true, running: true, lastAttemptAt: 500 };
+		expect(describeSyncStatus('instagram', row, { since: 400, at: 1000 }, 1000)).toBe('Syncing...');
+		expect(describeSyncStatus('instagram', row, { since: 600, at: 1000 }, 1000)).toBe(CUT_OFF);
 	});
 });

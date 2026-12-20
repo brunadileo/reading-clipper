@@ -1,11 +1,12 @@
 // READ-181: "Finish waiting articles on this computer" switch in the Sync section.
 // The Finish now button is gone: Sync now runs it (choice 26).
 import browser from '../utils/browser-polyfill';
-import { describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, HIDE_TABS, isEnabled, loadFinishState } from '../utils/waiting-finisher';
+import { describeCheck, describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, HIDE_TABS, isEnabled, loadFinishState } from '../utils/waiting-finisher';
 import { setText } from '../utils/set-text';
 import { finishSupported } from '../utils/finish-support';
 import { describePushStatus, loadPushState } from '../utils/clipper-push';
 import { loadReadingSettings } from '../utils/storage-utils';
+import { loadBeat } from '../utils/sync-schedule';
 
 const store = {
 	async get(key: string) {
@@ -21,6 +22,9 @@ async function hasAccess(): Promise<boolean> {
 	try { return await browser.permissions.contains({ origins: FINISH_ORIGINS }); } catch { return false; }
 }
 
+// Whether the 5 minute check runs at all, as the last refresh found it.
+let checks = false;
+
 async function refresh(): Promise<void> {
 	const state = await loadFinishState(store);
 	const hasToken = !!(await loadReadingSettings()).token;
@@ -30,12 +34,14 @@ async function refresh(): Promise<void> {
 	const allow = document.getElementById('finish-allow') as HTMLButtonElement | null;
 	// Without the all-sites grant the finisher does not run, so the switch shows off.
 	const on = isEnabled(state, hasToken) && access;
+	checks = on;
 	if (allow) allow.hidden = !finishNeedsAccess(state, hasToken, access);
 	if (toggle) {
 		toggle.checked = on;
 		toggle.closest('.checkbox-container')?.classList.toggle('is-enabled', on);
 	}
-	setText(status, describeFinishStatus(state, hasToken, Date.now(), access));
+	setText(status, describeFinishStatus(state, hasToken, await loadBeat(store), Date.now(), access));
+	setText(document.getElementById('finish-check'), describeCheck(state, on, Date.now()));
 	setText(document.getElementById('finish-instant'), describePushStatus(await loadPushState(store), on));
 	const list = document.getElementById('finish-open-list');
 	if (list) list.hidden = !on;
@@ -92,6 +98,12 @@ export function initializeFinishSettings(): void {
 		});
 	});
 	browser.storage.onChanged.addListener((_c, area) => { if (area === 'local') void refresh(); });
+	// "3 min ago" gets older by itself, and a run that dies writes nothing.
+	setInterval(async () => {
+		const state = await loadFinishState(store);
+		if (state.running) return refresh();
+		setText(document.getElementById('finish-check'), describeCheck(state, checks, Date.now()));
+	}, 30_000);
 	// The grant can also change from the browser's own page for extensions.
 	browser.permissions.onAdded?.addListener(() => void refresh());
 	browser.permissions.onRemoved?.addListener(() => void refresh());

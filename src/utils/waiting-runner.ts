@@ -5,10 +5,12 @@ import { loadReadingSettings } from './storage-utils';
 import { createWaitingApi } from './waiting-api';
 import { isSafeFetchUrl } from './full-text-check';
 import { FEED_WINDOW_CAP_MS, isCheckPageTitle, pickFeedText, type FeedTabSnapshot } from './feed-read';
-import { isOwnPageSender } from './sync-schedule';
+import { isOwnPageSender, syncGoing } from './sync-schedule';
 import { readYouTubeTranscript } from './youtube-transcript';
 import { finishSupported } from './finish-support';
 import { contentToMarkdown, extractHtml, releaseHtmlReader } from './html-reader';
+import { stoppable } from './job-limit';
+import { limitedFetch, limitedFetchText } from './limited-fetch';
 import { withTimeout } from './with-timeout';
 import {
 	FINISH_ORIGINS, loadFinishState, ReadGivenUp, runFinisher, saveFinishState, MAX_HTML_BYTES,
@@ -40,7 +42,7 @@ const c = () => chrome as any;
 
 // --- primary method: worker fetch with the browser's own cookies ----------
 export async function fetchPage(url: string) {
-	const res = await fetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
+	const res = await limitedFetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
 	const type = res.headers.get('content-type') || '';
 	const isPage = /html|xml/i.test(type);
 	const isFile = res.ok && ((!!type && !isPage) || /^\s*attachment/i.test(res.headers.get('content-disposition') || ''));
@@ -159,6 +161,16 @@ const isHidden = async (tabId: number): Promise<boolean> => {
 	try { return !!(await browser.tabs.get(tabId)).hidden; } catch { return false; }
 };
 
+/**
+ * Tells which tabs the clipper has open to read a waiting save. They close within seconds,
+ * so nothing else may use them.
+ */
+export async function openedToRead(): Promise<(tab: Tab) => boolean> {
+	let windowId: unknown;
+	try { windowId = (await session()?.get(OPEN_WINDOW_KEY))?.[OPEN_WINDOW_KEY]; } catch { /* none is known */ }
+	return (tab) => tab.id === runTab || (windowId !== undefined && tab.windowId === windowId);
+}
+
 // One at a time, and done before a run opens a tab of its own.
 let sweeping: Promise<void> = Promise.resolve();
 const closeLeftovers = (atStart: boolean): Promise<void> => (sweeping = sweeping.then(() => sweep(atStart)));
@@ -190,10 +202,10 @@ const rememberPage = async (url: string) => {
 };
 
 /**
- * Firefox: the window a page can be read in with the reader's own sign-ins, so not a
- * private one. Left to itself, Firefox opens a tab in the window in front, private or not.
+ * The window a page can be read in with the reader's own sign-ins, so not a private one.
+ * Left to itself, Firefox opens a tab in the window in front, private or not.
  */
-async function normalWindow(): Promise<number | null> {
+export async function normalWindow(): Promise<number | null> {
 	const open = (await browser.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !w.incognito);
 	return (open.find((w) => w.focused) ?? open[0])?.id ?? null;
 }
@@ -380,11 +392,16 @@ async function readFeedInWindow(url: string, pressed: boolean): Promise<string |
 	});
 }
 
-export async function makeDeps(pressed = false): Promise<FinisherDeps> {
+const API_CALLS = ['list', 'provideText', 'markUnreadable', 'provideFeedText'] as const;
+const WAITS = ['fetchPage', 'readTranscript', 'extractHtml', 'openForExtraction', 'readFeedInWindow', 'sleep'] as const;
+
+/** `stop` is aborted when the run has used up its time: what it waits for then fails. */
+export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<FinisherDeps> {
 	const settings = await loadReadingSettings();
-	return {
+	const deps: FinisherDeps = {
 		store,
-		api: createWaitingApi(settings.captureUrl, settings.token),
+		stop,
+		api: stoppable(createWaitingApi(settings.captureUrl, settings.token, limitedFetchText), API_CALLS, stop),
 		hasToken: async () => !!(await loadReadingSettings()).token,
 		// Optional all-sites grant (store build). A missing grant skips the run quietly.
 		hasAccess: async () => {
@@ -392,26 +409,34 @@ export async function makeDeps(pressed = false): Promise<FinisherDeps> {
 		},
 		fetchPage,
 		// READ-38: transcripts for waiting YouTube items, read in the worker with credentials omit.
-		readTranscript: (videoId) => readYouTubeTranscript(fetch, videoId),
+		readTranscript: (videoId) => readYouTubeTranscript(limitedFetchText, videoId),
 		extractHtml,
 		hasWindow: async () => !inFirefox() || (await normalWindow()) !== null,
 		openForExtraction: (url) => openForExtraction(url, pressed),
 		// READ-414: a followed site's feed behind a bot check.
 		readFeedInWindow: (url) => readFeedInWindow(url, pressed),
+		syncGoing,
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
 	};
+	return stoppable(deps, WAITS, stop);
 }
 
-// One run at a time in this worker: the stored running flag alone lets two
-// triggers that arrive together both start (each reads it before either saves).
+// One run at a time finishes saves. The 5 minute check runs beside a sync, whose own finish
+// step or a press can come while the check is at it: those wait for it and then run. The check
+// itself has nothing to add to a run that is going, and the next one is 5 minutes away.
 let inFlight: ReturnType<typeof runFinisher> | null = null;
-export async function runFinish(trigger: FinishTrigger) {
+/** Settles when no run is finishing saves. A sync waits here first, so that the wait is not taken off its own time. */
+export async function finishFree(): Promise<void> {
+	while (inFlight) await inFlight.catch(() => {});
+}
+export async function runFinish(trigger: FinishTrigger, stop: AbortSignal) {
+	while (inFlight && trigger !== 'poll') await inFlight.catch(() => {});
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
 	inFlight = (async () => {
 		try {
 			if (inFirefox()) await closeLeftovers(false);
-			return await runFinisher(await makeDeps(trigger === 'now'), trigger);
+			return await runFinisher(await makeDeps(trigger === 'now', stop), trigger);
 		} finally {
 			await closeRunTab();
 			await releaseHtmlReader();

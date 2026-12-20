@@ -257,8 +257,6 @@ export async function runMediumSync(deps: MediumDeps, kind: MediumRunKind): Prom
 	const result: MediumRunResult = { sent: 0, linkOnly: 0, failed: 0, username: null, tier: null, stopped: null, message: null };
 	const state = await loadState(deps.store, 'medium');
 	if (!state.enabled) return result;
-	// A run killed with the service worker leaves running set; it counts as stale after 15 minutes.
-	if (state.running && deps.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) return result;
 	const isOlder = kind === 'older';
 	if (isOlder && state.olderExhausted) {
 		result.message = 'No older saves left.';

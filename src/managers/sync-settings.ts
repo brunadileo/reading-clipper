@@ -13,7 +13,7 @@ import { finishSupported } from '../utils/finish-support';
 import { offscreenSupported } from '../utils/offscreen-doc';
 import { IS_STORE_BUILD } from '../utils/store-build';
 import { ORIGINS, PERMISSIONS } from '../utils/sync-origins';
-import { describeScheduleStatus, isFrequency, isRunning, loadSchedule } from '../utils/sync-schedule';
+import { BEAT_KEY, CUT_OFF, describeScheduleStatus, isFrequency, isRunning, loadBeat, loadSchedule, type Beat } from '../utils/sync-schedule';
 
 // READ-581: the networks run by sync-list.ts, in row order.
 const LIST_SERVICES: SyncService[] = ['reddit', 'x', 'threads', 'linkedin', 'tiktok'];
@@ -38,11 +38,12 @@ const store = {
 };
 
 /** Pure: the status line for a service's saved state. */
-export function describeSyncStatus(service: SyncService, s: SyncState, now: number): string {
+export function describeSyncStatus(service: SyncService, s: SyncState, beat: Beat | null, now: number): string {
 	const name = NAMES[service];
 	if (!s.enabled) return 'Off';
 	if (service === 'youtube' && !hasSource(s)) return 'Turned on. Choose Watch later or a playlist below.';
-	if (s.running && s.lastAttemptAt !== null && now - s.lastAttemptAt < 15 * 60 * 1000) return 'Syncing...';
+	if (isRunning(s, beat, now)) return 'Syncing...';
+	if (s.running) return CUT_OFF;
 	if (s.signedOut) return `Sign in to ${name} in this browser, then press Sync.`;
 	if (s.lastError) return `Last sync failed: ${s.lastError}`;
 	if (s.lastSuccess === null) {
@@ -134,6 +135,7 @@ function refreshYoutubeExtras(state: SyncState): void {
 
 async function refresh(service: SyncService): Promise<void> {
 	const state = await loadState(store, service);
+	const running = isRunning(state, await loadBeat(store), Date.now());
 	if (service === 'youtube') refreshYoutubeExtras(state);
 	if (service === 'x') refreshXExtras(state);
 	const toggle = document.getElementById(`sync-${service}-toggle`) as HTMLInputElement | null;
@@ -143,21 +145,21 @@ async function refresh(service: SyncService): Promise<void> {
 		toggle.checked = state.enabled;
 		toggle.closest('.checkbox-container')?.classList.toggle('is-enabled', state.enabled);
 	}
-	setText(status, describeSyncStatus(service, state, Date.now()));
+	setText(status, describeSyncStatus(service, state, await loadBeat(store), Date.now()));
 	if (older) {
 		if (service === 'youtube') {
 			// Exhausted only when every chosen list has been read to its end.
 			const c = state.youtube?.cursors;
 			const lists = [state.youtube?.watchLater ? c?.wl : null, state.youtube?.playlistId ? c?.pl : null].filter(Boolean) as Array<{ exhausted: boolean; started: boolean }>;
-			older.disabled = !state.enabled || isRunning(state, Date.now()) || lists.length === 0 || lists.every((l) => l.exhausted || !l.started);
+			older.disabled = !state.enabled || running || lists.length === 0 || lists.every((l) => l.exhausted || !l.started);
 		} else {
-			older.disabled = !state.enabled || isRunning(state, Date.now()) || state.olderExhausted;
+			older.disabled = !state.enabled || running || state.olderExhausted;
 		}
 		older.hidden = !state.enabled;
 	}
 	const run = document.getElementById(`sync-${service}-run`) as HTMLButtonElement | null;
 	if (run) {
-		run.disabled = isRunning(state, Date.now());
+		run.disabled = running;
 		run.hidden = !state.enabled;
 	}
 }
@@ -311,22 +313,24 @@ function setupYoutubeExtras(status: HTMLElement | null): void {
 
 async function refreshSchedule(): Promise<void> {
 	const state = await loadSchedule(store);
+	const beat = await loadBeat(store);
 	const select = document.getElementById('sync-frequency') as HTMLSelectElement | null;
 	const status = document.getElementById('sync-schedule-status');
 	const now = document.getElementById('sync-all-now') as HTMLButtonElement | null;
 	const pip = document.getElementById('sync-pip');
 	const freqHint = document.getElementById('sync-frequency-hint');
-	const running = isRunning(state, Date.now());
+	const running = isRunning(state, beat, Date.now());
 	if (select && document.activeElement !== select) select.value = state.frequency;
-	setText(status, describeScheduleStatus(state, Date.now()));
+	setText(status, describeScheduleStatus(state, beat, Date.now()));
 	if (now) now.disabled = running;
 	if (pip) {
 		// Grey before the first sync, pulsing amber while running, red when the last
-		// summary reports a failure or stop, green otherwise.
-		const failed = !!state.lastSummary && /failed|error|stopped \((?!too-soon)/i.test(state.lastSummary);
+		// run died or its summary reports a failure or stop, green otherwise.
+		const died = state.running && !running;
+		const failed = died || !!state.lastSummary && /failed|error|stopped \((?!too-soon)/i.test(state.lastSummary);
 		pip.classList.toggle('lr-dot-amber', running);
 		pip.classList.toggle('lr-dot-pulse', running);
-		pip.classList.toggle('lr-dot-fail', !running && state.lastFinishedAt !== null && failed);
+		pip.classList.toggle('lr-dot-fail', !running && (died || (state.lastFinishedAt !== null && failed)));
 		pip.classList.toggle('lr-dot-ok', !running && state.lastFinishedAt !== null && !failed);
 	}
 	setText(freqHint, state.frequency === 'manual'
@@ -358,7 +362,7 @@ function setupSchedule(): void {
 		} finally {
 			// A skipped run writes nothing, so no storage event would re-enable the button.
 			const state = await loadSchedule(store).catch(() => null);
-			now.disabled = !!state && isRunning(state, Date.now());
+			now.disabled = !!state && isRunning(state, await loadBeat(store), Date.now());
 		}
 	});
 	void refreshSchedule();
@@ -392,9 +396,15 @@ export function initializeSyncSettings(): void {
 	renumberRows();
 	SERVICES.forEach(setupService);
 	// Background runs change the saved state while this page is open.
-	browser.storage.onChanged.addListener((_changes, area) => {
-		if (area !== 'local') return;
+	browser.storage.onChanged.addListener((changes, area) => {
+		// A sign of life alone changes no line, and would undo what is being typed here.
+		if (area !== 'local' || Object.keys(changes).every((key) => key === BEAT_KEY)) return;
 		void refreshSchedule();
 		SERVICES.forEach((s) => void refresh(s));
 	});
+	// A run that dies writes nothing, so its "Syncing..." is looked at again from time to time.
+	setInterval(async () => {
+		if ((await loadSchedule(store)).running) void refreshSchedule();
+		for (const s of SERVICES) if ((await loadState(store, s)).running) void refresh(s);
+	}, 15_000);
 }

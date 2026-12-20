@@ -1,10 +1,12 @@
 import { afterEach, describe, test, expect, vi } from 'vitest';
 import browser from './browser-polyfill';
 import { ReadGivenUp } from './waiting-finisher';
-import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, runFinish } from './waiting-runner';
+import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, openedToRead, runFinish } from './waiting-runner';
 
 const BLANK = 'moz-extension://id/blank.html';
 const PAGES = 'finish:hiddenPages';
+// Nobody stops these runs.
+const going = new AbortController().signal;
 
 describe('what a site answers', () => {
 	afterEach(() => vi.unstubAllGlobals());
@@ -70,7 +72,7 @@ describe('where a page is opened to be read', () => {
 
 	test('one hidden tab serves every page of a run, blank in between, and closes with the run', async () => {
 		const { did } = firefox(true);
-		const deps = await makeDeps();
+		const deps = await makeDeps(false, going);
 		expect(await deps.openForExtraction!(url)).toBeNull();
 		expect(await deps.openForExtraction!(next)).toBeNull();
 		expect(api.tabs.create).toHaveBeenCalledWith({ url: BLANK, windowId: 2, active: false, muted: true });
@@ -80,13 +82,21 @@ describe('where a page is opened to be read', () => {
 		await deps.openForExtraction!(url);
 		expect(did.slice(-4)).toEqual(['tab opened', 'tab hidden', url, BLANK]);
 	});
+	test('the hidden tab is known as one opened to read, for as long as the run has it', async () => {
+		firefox(true);
+		await (await makeDeps(false, going)).openForExtraction!(url);
+		const ours = { id: (await api.tabs.create.mock.results[0].value).id } as any;
+		expect([(await openedToRead())(ours), (await openedToRead())({ id: 99 } as any)]).toEqual([true, false]);
+		await closeRunTab();
+		expect((await openedToRead())(ours)).toBe(false);
+	});
 	for (const [name, spoil] of [
 		['still shows the last page', (page: any) => { page.url = url; }],
 		['was closed', () => { api.tabs.get = vi.fn(api.tabs.get).mockRejectedValueOnce(new Error('no tab')); }],
 	] as const) {
 		test(`a new hidden tab when the one in use ${name}`, async () => {
 			const { did, page } = firefox(true);
-			const deps = await makeDeps();
+			const deps = await makeDeps(false, going);
 			await deps.openForExtraction!(url);
 			spoil(page);
 			did.length = 0;
@@ -96,7 +106,7 @@ describe('where a page is opened to be read', () => {
 	}
 	test('a tab brought into view is left alone, and the next page gets a new one', async () => {
 		const { did, page } = firefox(true);
-		const deps = await makeDeps();
+		const deps = await makeDeps(false, going);
 		await deps.openForExtraction!(url);
 		page.hidden = false;
 		did.length = 0;
@@ -107,7 +117,7 @@ describe('where a page is opened to be read', () => {
 		const { did, page } = firefox(true);
 		const go = api.tabs.update;
 		api.tabs.update = async (...args: unknown[]) => { await go(...args); page.hidden = false; };
-		await expect((await makeDeps()).openForExtraction!(url)).rejects.toThrow(ReadGivenUp);
+		await expect((await makeDeps(false, going)).openForExtraction!(url)).rejects.toThrow(ReadGivenUp);
 		api.tabs.update = go;
 		await closeRunTab();
 		expect(did).toEqual(['tab opened', 'tab hidden', url, 'sound on']);
@@ -115,16 +125,16 @@ describe('where a page is opened to be read', () => {
 	test('with only private windows or none, an automatic run waits and a press may open a window', async () => {
 		const { did, windows } = firefox(true);
 		windows.pop();
-		const deps = await makeDeps();
+		const deps = await makeDeps(false, going);
 		expect(await deps.hasWindow!()).toBe(false);
 		await expect(deps.openForExtraction!(url)).rejects.toThrow(ReadGivenUp);
 		expect(did).toEqual([]);
-		await (await makeDeps(true)).openForExtraction!(url);
+		await (await makeDeps(true, going)).openForExtraction!(url);
 		expect(did).toEqual(['window opened']);
 	});
 	test('remembers its addresses for the length of the run, the one it was sent on to included', async () => {
 		const { saved } = firefox(true);
-		await (await makeDeps()).openForExtraction!(url);
+		await (await makeDeps(false, going)).openForExtraction!(url);
 		expect(saved[PAGES]).toEqual([BLANK, url, 'http://localhost/']);
 		await closeRunTab();
 		expect(saved[PAGES]).toBeUndefined();
@@ -144,26 +154,26 @@ describe('where a page is opened to be read', () => {
 		vi.unstubAllGlobals();
 		expect(saved[PAGES]).toEqual([BLANK, url]);
 		tabs = [{ id: 30, url, mutedInfo }, { id: 31, url: next, mutedInfo }, { id: 32, url: BLANK, mutedInfo }, { id: 33, url }, { id: 34, url, mutedInfo: { muted: true, extensionId: 'other' } }];
-		await runFinish('poll');
+		await runFinish('poll', going);
 		api.runtime.id = id;
 		expect(api.tabs.remove.mock.calls).toEqual([[30], [32]]);
 		expect(saved[PAGES]).toBeUndefined();
 	});
 	test('in a window when the browser will not hide the tab, which does not stay open', async () => {
 		const { did } = firefox(false);
-		await (await makeDeps()).openForExtraction!(url);
+		await (await makeDeps(false, going)).openForExtraction!(url);
 		expect(did).toEqual(['tab opened', 'tab hidden', 'tab closed', 'window opened']);
 	});
 	test('in a window when hiding fails', async () => {
 		const { did } = firefox(true);
 		api.tabs.hide = async () => { throw new Error('permission taken back'); };
-		await (await makeDeps()).openForExtraction!(url);
+		await (await makeDeps(false, going)).openForExtraction!(url);
 		expect(did).toEqual(['tab opened', 'tab closed', 'window opened']);
 	});
 	test('waits for the page itself: not the blank one before it, nor the address alone', async () => {
 		const { did, page, listeners } = firefox(true);
 		api.tabs.update = async (_id: number, to: { url: string }) => { did.push(to.url); };
-		const reading = (await makeDeps()).openForExtraction!(url);
+		const reading = (await makeDeps(false, going)).openForExtraction!(url);
 		await vi.waitFor(() => expect(did).toContain(url));
 		const report = (info: object) => { for (const fn of [...listeners]) fn(7, info, { ...page }); };
 		report({ status: 'complete' });
@@ -194,7 +204,7 @@ describe('where a page is opened to be read', () => {
 			tabs = tabs.filter((tab) => tab.windowId !== id).map((tab) => (tab.id === 3 ? { ...tab, url: ours } : tab));
 		};
 		api.tabs.remove = async (id: number) => { did.push(`tab ${id} closed`); };
-		await (await makeDeps()).openForExtraction!(url);
+		await (await makeDeps(false, going)).openForExtraction!(url);
 		expect(api.tabs.get.mock.calls[0]).toEqual([21]);
 		expect(api.tabs.get).not.toHaveBeenCalledWith(20);
 		expect(did).toEqual(['window closed', 'tab 3 closed']);
@@ -208,11 +218,40 @@ describe('where a page is opened to be read', () => {
 			api.runtime.getURL = (path: string) => base + path;
 			const create = vi.fn(async () => ({}));
 			api.windows = { create, getAll: async () => [{ id: 1, focused: true, incognito: false }] };
-			const deps = await makeDeps();
+			const deps = await makeDeps(false, going);
 			api.tabs.query = async () => [];
 			expect(await deps.openForExtraction!(url)).toBeNull();
 			expect(await deps.readFeedInWindow!(url)).toBeNull();
 			expect(create.mock.calls).toEqual([[{ url, ...how }], [{ url, ...how }]]);
 		});
 	}
+});
+
+describe('two runs that finish saves', () => {
+	const api = browser as any;
+	const get = api.storage.local.get;
+	const contains = api.permissions?.contains;
+	afterEach(() => { vi.unstubAllGlobals(); api.storage.local.get = get; if (api.permissions) api.permissions.contains = contains; });
+
+	test('a sync waits for the 5 minute check and then runs; a check does not wait', async () => {
+		api.storage.local.get = async () => ({ readingToken: 'a-token', readingCaptureUrl: 'https://reader.example.com/api/capture' });
+		api.permissions = { ...api.permissions, contains: async () => true };
+		const asked: unknown[] = [];
+		const answers: Array<() => void> = [];
+		vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+			asked.push(JSON.parse(String(init.body)).codes.length);
+			await new Promise<void>((resolve) => { answers.push(resolve); });
+			return new Response('{"items":[]}', { status: 200 });
+		});
+		const check = runFinish('poll', going);
+		await vi.waitFor(() => expect(asked).toEqual([2]));
+		const sync = runFinish('alarm', going);
+		expect((await runFinish('poll', going)).skipped).toBe('busy');
+		expect(asked).toEqual([2]);
+		answers[0]();
+		expect((await check).skipped).toBeNull();
+		await vi.waitFor(() => expect(asked).toEqual([2, 3]));
+		answers[1]();
+		expect((await sync).skipped).toBeNull();
+	});
 });
