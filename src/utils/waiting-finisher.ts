@@ -18,12 +18,17 @@ export const NOW_LIMIT = 20;
 export const MAX_ITEM_ATTEMPTS = 3;
 // Automatic runs try an item at most once an hour; Sync now and web Finish now try everything.
 export const ITEM_RETRY_MS = 60 * 60 * 1000;
+// The last try comes a day after the second failure, so a site that is down for an
+// evening, or a login that ran out, does not cost the save.
+export const LAST_TRY_AFTER_MS = 24 * 60 * 60 * 1000;
 export const MAX_HTML_BYTES = 5_000_000;
 
 // READ-48: the store build asks for these sites at run time (optional host
 // permissions), once, with one click in Settings. Without the grant the
 // finisher skips quietly.
 export const FINISH_ORIGINS = ['https://*/*', 'http://*/*'];
+// Firefox only: lets a page be read in a hidden tab instead of a window (waiting-runner.ts).
+export const HIDE_TABS = 'tabHide';
 
 // 'push' = a wake from the server; 'wake-rerun' = the one rerun at the end of a
 // sequence that a wake found busy (no gap, the hourly per-item rule still applies).
@@ -50,6 +55,8 @@ export interface FinishState {
 	// run asks for, would never be read again. And Settings tells about those runs: a
 	// check that found nothing must not replace the result of one that did something.
 	checkAliveAt: number | null;
+	// When the 5 minute check last finished a save. The only thing Settings tells about it.
+	checkFinishedAt: number | null;
 	// When a run last gave up on YouTube transcripts because YouTube refused them or did not answer.
 	transcriptsOffAt: number | null;
 	lastRunAt: number | null;
@@ -73,6 +80,7 @@ export const emptyFinishState = (): FinishState => ({
 	running: false,
 	lastAttemptAt: null,
 	checkAliveAt: null,
+	checkFinishedAt: null,
 	transcriptsOffAt: null,
 	lastRunAt: null,
 	lastResult: null,
@@ -171,6 +179,9 @@ export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: 
 	}
 	return null;
 }
+
+/** Pure: how long automatic runs leave an item alone after a try, by the failures it has so far. */
+export const retryAfterMs = (failures: number): number => (failures === MAX_ITEM_ATTEMPTS - 1 ? LAST_TRY_AFTER_MS : ITEM_RETRY_MS);
 
 /** Pure: which attempts survive a fresh listWaiting. */
 export function pruneAttempts<T>(attempts: Record<string, T>, items: WaitingItem[]): Record<string, T> {
@@ -348,12 +359,12 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		};
 
 		// Transcript items only when this browser can read them; automatic runs
-		// (push included) leave an item alone for an hour after the last try.
+		// (push included) leave an item alone for an hour after a try, and for a day before its last one.
 		const auto = trigger !== 'now';
 		const videosPaused = poll && state.transcriptsOffAt !== null && deps.now() - state.transcriptsOffAt < TRANSCRIPT_PAUSE_MS;
 		const todo = listed.items
 			.filter((i) => i.code !== 'needs_transcript' || (!!deps.readTranscript && !videosPaused))
-			.filter((i) => { const t = state.triedAt[i.id]; return !auto || t === undefined || deps.now() - t >= ITEM_RETRY_MS; })
+			.filter((i) => { const t = state.triedAt[i.id]; return !auto || t === undefined || deps.now() - t >= retryAfterMs(state.attempts[i.id] ?? 0); })
 			.slice(0, limit);
 
 		let first = true;
@@ -466,6 +477,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	}
 	if (poll) {
 		state.checkAliveAt = null;
+		if (result.finished > 0) state.checkFinishedAt = deps.now();
 		await save();
 		return result;
 	}
@@ -492,10 +504,17 @@ function finishStatusLine(s: FinishState, hasToken: boolean, now: number, hasAcc
 	if (!hasAccess) return 'Off until you allow access to the sites you save from.';
 	if (!isEnabled(s, hasToken)) return 'Off';
 	if (isFinishing(s, now)) return 'Finishing...';
+	// Only a check that finished something since the last run has news.
+	const checked = s.checkFinishedAt !== null && s.checkFinishedAt > (s.lastRunAt ?? 0) ? `finished a save ${ago(now - s.checkFinishedAt)}` : '';
+	if (s.lastRunAt === null && checked) return checked;
 	const waiting = s.waitingCount === null ? '' : `${s.waitingCount} waiting, `;
-	if (s.lastError) return `${waiting}last run failed: ${s.lastError}`;
+	const since = checked ? `. The 5 minute check ${checked}` : '';
+	if (s.lastError) return `${waiting}last run failed: ${s.lastError}${since}`;
 	if (s.lastRunAt === null) return `${waiting}no run yet`;
-	const mins = Math.max(0, Math.round((now - s.lastRunAt) / 60000));
-	const ago = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
-	return `${waiting}last run ${ago}${s.lastResult ? ` (${s.lastResult})` : ''}`;
+	return `${waiting}last run ${ago(now - s.lastRunAt)}${s.lastResult ? ` (${s.lastResult})` : ''}${since}`;
+}
+
+function ago(ms: number): string {
+	const mins = Math.max(0, Math.round(ms / 60000));
+	return mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
 }

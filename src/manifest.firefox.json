@@ -14,7 +14,8 @@
 		"webRequest",
 		"webRequestBlocking",
 		"alarms",
-		"idle"
+		"idle",
+		"tabHide"
 	],
 	"optional_permissions": [
 		"cookies"

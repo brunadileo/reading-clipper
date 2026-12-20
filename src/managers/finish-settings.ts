@@ -1,7 +1,7 @@
 // READ-181: "Finish waiting articles on this computer" switch in the Sync section.
 // The Finish now button is gone: Sync now runs it (choice 26).
 import browser from '../utils/browser-polyfill';
-import { describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, isEnabled, loadFinishState } from '../utils/waiting-finisher';
+import { describeFinishStatus, FINISH_ORIGINS, finishNeedsAccess, HIDE_TABS, isEnabled, loadFinishState } from '../utils/waiting-finisher';
 import { setText } from '../utils/set-text';
 import { finishSupported } from '../utils/finish-support';
 import { describePushStatus, loadPushState } from '../utils/clipper-push';
@@ -48,8 +48,14 @@ export function initializeFinishSettings(): void {
 	if (!finishSupported()) return;
 	const status = document.getElementById('finish-status');
 	const allow = document.getElementById('finish-allow') as HTMLButtonElement | null;
+	const manifest = browser.runtime.getManifest() as { permissions?: string[]; optional_permissions?: string[] };
+	const asksToHideTabs = !!manifest.optional_permissions?.includes(HIDE_TABS);
+	const note = document.getElementById('finish-hidden-tab-note');
+	if (note) note.hidden = !asksToHideTabs && !manifest.permissions?.includes(HIDE_TABS);
+	// One question for both: which sites, and hiding the tab a page is read in.
+	const wanted = { origins: FINISH_ORIGINS, ...(asksToHideTabs ? { permissions: [HIDE_TABS] } : {}) };
 	// permissions.request has to run inside the click, before any await.
-	const askAccess = (): Promise<boolean> => browser.permissions.request({ origins: FINISH_ORIGINS }).catch(() => false);
+	const askAccess = (): Promise<boolean> => browser.permissions.request(wanted as any).catch(() => false);
 	const denied = () => { if (status) status.textContent = 'Not allowed, so this stays off. Press Allow access to try again.'; };
 	toggle.addEventListener('change', () => {
 		const wantOn = toggle.checked;

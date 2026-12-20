@@ -14,6 +14,9 @@
 		"alarms",
 		"idle"
 	],
+	"optional_permissions": [
+		"tabHide"
+	],
 	"host_permissions": [
 		"https://lazyreader.app/*"
 	],

@@ -6,7 +6,7 @@ import { createWaitingApi, endpointUrl, parseWaitingItems } from './waiting-api'
 import { FEED_MAX_BYTES, feedTextFits, isCheckPageTitle, pickFeedText } from './feed-read';
 import type { WaitingApi, WaitingItem, ProvideResult } from './waiting-api';
 import {
-	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
+	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
 	type FinisherDeps,
 } from './waiting-finisher';
 import { PREVIEW_NOTE } from './substack-sync';
@@ -1084,5 +1084,70 @@ describe('a press tells the server it is one', () => {
 		await api.list();
 		const all = ['needs_text', 'needs_transcript', 'needs_feed'];
 		expect(bodies).toEqual([{ codes: all, manual: true }, { codes: ['needs_text'] }, { codes: all }]);
+	});
+});
+
+describe('the three tries of a save', () => {
+	const MIN = 60_000;
+	for (const [what, waiting, fails] of [
+		['an article', item(1), { pages: () => new Error('offline'), noFallback: true }],
+		['a video', video(1), { transcript: () => ({ text: null, blocked: false }) }],
+	] as const) {
+		for (const trigger of ['poll', 'push', 'alarm'] as const) {
+			it(`${what}, by ${trigger}: an hour after the first failure, a day after the second, then it is given up`, async () => {
+				const t = setup({ items: [waiting], ...fails });
+				const tries: number[] = [];
+				let seen = 0;
+				const start = t.deps.now();
+				// Often enough to catch each try soon after it is allowed, far enough apart for the 10 minute gap.
+				while (!t.provided.length && tries.length < 5) {
+					const at = t.deps.now() - start;
+					await runFinisher(t.deps, trigger);
+					const now = t.fetched.length + t.transcriptCalls.length;
+					if (now > seen) { seen = now; tries.push(at); }
+					t.advance(11 * MIN);
+				}
+				expect(tries).toHaveLength(3);
+				const waits = [tries[1] - tries[0], tries[2] - tries[1]];
+				for (const [wait, least] of [[waits[0], ITEM_RETRY_MS], [waits[1], LAST_TRY_AFTER_MS]]) {
+					expect(wait).toBeGreaterThanOrEqual(least);
+					expect(wait).toBeLessThan(least + 13 * MIN);
+				}
+				expect(t.provided).toEqual([{ id: waiting.id, outcome: 'unreadable' }]);
+			});
+		}
+	}
+	it('a press does not wait for the last try', async () => {
+		const t = setup({ items: [item(1)], extract: () => full(), state: { attempts: { i1: 2 }, triedAt: { i1: 10_000_000 - MIN } } });
+		expect((await runFinisher(t.deps, 'poll')).finished).toBe(0);
+		expect((await runFinisher(t.deps, 'now')).finished).toBe(1);
+	});
+});
+
+describe('what Settings says about a check that finished a save', () => {
+	const MIN = 60_000;
+	const row = (t: ReturnType<typeof setup>, after: number) => {
+		const s = t.store.data[FINISH_KEY];
+		return describeFinishStatus(s, true, (s.checkFinishedAt ?? s.lastRunAt) + after);
+	};
+	it('names it when no other run ever ran, and a later check that found nothing does not change it', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [item(1)], extract: () => full() };
+		const t = setup(opts);
+		await runFinisher(t.deps, 'poll');
+		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
+		opts.items = [];
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
+	});
+	it('adds it to the last run while it is the newer of the two', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [] };
+		const t = setup({ ...opts, extract: () => full() });
+		await runFinisher(t.deps, 'alarm');
+		t.store.data[FINISH_KEY].checkFinishedAt = t.store.data[FINISH_KEY].lastRunAt + MIN;
+		expect(row(t, 0)).toBe('0 waiting, last run 1 min ago (0 finished, 0 members only, 0 could not be opened). The 5 minute check finished a save just now');
+		t.advance(20 * MIN);
+		await runFinisher(t.deps, 'alarm');
+		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt)).not.toContain('check');
 	});
 });

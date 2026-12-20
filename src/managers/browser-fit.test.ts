@@ -139,7 +139,7 @@ describe('what each build tells lazyreader.app and Firefox', () => {
 	});
 	it('the Firefox Add-ons build asks for no cookies, and for other sites only when switched on', () => {
 		const { manifest } = shipped(BUILDS.firefoxStore);
-		expect(manifest.optional_permissions).toBeUndefined();
+		expect(manifest.optional_permissions).toEqual(['tabHide']);
 		expect(manifest.host_permissions).toEqual(['https://lazyreader.app/*']);
 		expect(manifest.optional_host_permissions).toEqual(['https://substack.com/*', 'https://*.substack.com/*', 'https://*/*', 'http://*/*']);
 		expect(manifest.optional_host_permissions).toEqual(shipped(BUILDS.store).manifest.optional_host_permissions);
@@ -152,5 +152,26 @@ describe('what each build tells lazyreader.app and Firefox', () => {
 			expect(hideShortcutsOnMobile(browser, doc)).toBe(hidden);
 			expect(doc.getElementById('shortcuts-section')!.style.display).toBe(hidden ? 'none' : '');
 		}
+	});
+});
+
+describe('reading a page in a hidden tab', () => {
+	const asked = async (build: keyof typeof BUILDS) => {
+		await open(build);
+		const request = vi.mocked((await import('../utils/browser-polyfill')).default.permissions.request);
+		request.mockClear();
+		const toggle = document.getElementById('finish-toggle') as HTMLInputElement;
+		toggle.checked = true;
+		toggle.dispatchEvent(new Event('change'));
+		return { wanted: request.mock.calls[0][0], note: !document.getElementById('finish-hidden-tab-note')!.hidden };
+	};
+	const origins = ['https://*/*', 'http://*/*'];
+	it('the Firefox Add-ons build asks for it in the same question as the sites', async () => {
+		expect(await asked('firefoxStore')).toEqual({ wanted: { origins, permissions: ['tabHide'] }, note: true });
+	});
+	it('the other Firefox build has it from the start, and the rest never ask', async () => {
+		expect(await asked('firefox')).toEqual({ wanted: { origins }, note: true });
+		expect(await asked('chrome')).toEqual({ wanted: { origins }, note: false });
+		expect(await asked('store')).toEqual({ wanted: { origins }, note: false });
 	});
 });
