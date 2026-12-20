@@ -3,7 +3,7 @@
 import browser from '../utils/browser-polyfill';
 import { finishSupported } from '../utils/finish-support';
 import { getMessage } from '../utils/i18n';
-import { SAFARI_STARTS_ON } from '../utils/safari-finish-options';
+import { SAFARI_STARTS_ON, TOLD_KEY } from '../utils/safari-finish-options';
 import { FINISH_ORIGINS, isEnabled, loadFinishState } from '../utils/waiting-finisher';
 
 const store = {
@@ -17,25 +17,29 @@ export async function showSafariFinishRow(): Promise<void> {
 	const line = document.getElementById('finish-row-line');
 	if (!row || !toggle || !line || !finishSupported()) return;
 
-	const mayReadAll = () => browser.permissions.contains({ origins: FINISH_ORIGINS }).catch(() => false);
-	const describe = async () => {
-		line.textContent = getMessage(toggle.checked && !(await mayReadAll()) ? 'finishRowNeedsAccess' : 'finishRowHow');
+	const draw = async () => {
+		const state = await loadFinishState(store);
+		const allowed = await browser.permissions.contains({ origins: FINISH_ORIGINS }).catch(() => false);
+		const told = typeof (await store.get(TOLD_KEY)) === 'number';
+		// Without access it does nothing, so it shows off, and the press that turns it on asks for access.
+		toggle.checked = allowed && isEnabled(state, true, SAFARI_STARTS_ON);
+		line.textContent = getMessage(state.enabled && !allowed ? 'finishRowNeedsAccess' : toggle.checked && !told ? 'finishRowNotice' : 'finishRowHow');
+		if (allowed && !told) await store.set(TOLD_KEY, Date.now());
 	};
-	// Untouched and without access it shows off, so that the press that turns it on asks for access.
-	toggle.checked = isEnabled(await loadFinishState(store), await mayReadAll(), SAFARI_STARTS_ON);
-	await describe();
+	await draw();
 	row.hidden = false;
+	// The mark that asked for a look at this row (safari-finisher.ts).
+	void browser.action.setBadgeText({ text: '' }).catch(() => {});
 
 	toggle.addEventListener('change', () => {
 		const enabled = toggle.checked;
-		// Asked inside the click, before anything is awaited. The switch does not wait for the
-		// answer: Safari may close the popup when it asks, and access can be given later too.
+		// Asked inside the click, before anything is awaited. The choice is kept without waiting for
+		// the answer: Safari may close the popup when it asks, and access can be given later too.
 		const asked = enabled ? browser.permissions.request({ origins: FINISH_ORIGINS }).catch(() => false) : Promise.resolve();
 		void (async () => {
-			const reply = await browser.runtime.sendMessage({ action: 'finishSetEnabled', enabled }).catch(() => null) as { ok?: boolean } | null;
-			if (!reply?.ok) toggle.checked = !enabled;
+			await browser.runtime.sendMessage({ action: 'finishSetEnabled', enabled }).catch(() => null);
 			await asked;
-			await describe();
+			await draw();
 		})();
 	});
 }

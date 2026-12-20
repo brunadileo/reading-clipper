@@ -117,6 +117,8 @@ declare global {
 		metaTags: { name?: string | null; property?: string | null; content: string | null }[];
 		// READ-600: the cleaned page for the save's original; only on a read that saves (scrollToLoad).
 		pageHtml?: string;
+		// The address of the page at the moment it was read.
+		pageUrl?: string;
 		// The article as markdown, on request: for a background without a DOM to do it in.
 		markdown?: string;
 	}
@@ -405,7 +407,7 @@ declare global {
 					title: defuddled.title,
 					wordCount: defuddled.wordCount,
 					metaTags: defuddled.metaTags || [],
-					...(request.scrollToLoad ? { pageHtml: pageHtmlOf(document) } : {}),
+					...(request.scrollToLoad ? { pageHtml: pageHtmlOf(document), pageUrl: document.URL } : {}),
 					...(request.asMarkdown ? { markdown: createMarkdownContent(defuddled.content, document.URL) } : {})
 				};
 				if (defuddled.title) {

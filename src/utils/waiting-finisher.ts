@@ -131,7 +131,7 @@ export interface FinisherDeps {
 	hasAccess?: () => Promise<boolean>;
 	// False when there is no window in which a page could be read unnoticed. Automatic runs then wait. Omitted means yes.
 	hasWindow?: () => Promise<boolean>;
-	// Service-worker fetch with credentials 'include'. Throws on network failure.
+	// Service-worker fetch with credentials 'include'. Throws on network failure, and ReadGivenUp when the page is not to be opened now.
 	fetchPage: (url: string) => Promise<FetchedPage>;
 	// HTML to article text (Defuddle in the offscreen document).
 	// READ-249: also returns the page title Defuddle read.
@@ -183,8 +183,8 @@ export function isEnabled(state: FinishState, hasToken: boolean, startsOn = true
 
 /** Pure: should a run start now? */
 export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: boolean, now: number, hasAccess = true): FinishResult['skipped'] {
-	if (!hasToken) return 'no-token';
 	if (!hasAccess) return 'no-access';
+	if (!hasToken) return 'no-token';
 	if (trigger !== 'now' && !isEnabled(state, hasToken)) return 'disabled';
 	// A push wake or its rerun has no gap: the 20 s collect pause and the hourly per-item rule hold it back.
 	// The 5 minute check has none either: its own timer spaces it, and the per-item rule holds.
@@ -279,7 +279,8 @@ async function gatherText(deps: FinisherDeps, url: string): Promise<PageText> {
 			fetchedTitle = x.title;
 			fetchedHtml = x.pageHtml ?? '';
 		}
-	} catch {
+	} catch (e) {
+		if (e instanceof ReadGivenUp) throw e;
 		fetched = '';
 		fetchedTitle = '';
 	}
@@ -343,12 +344,17 @@ async function readFeed(deps: FinisherDeps, item: WaitingItem): Promise<boolean>
 	return false;
 }
 
+/** The result of a run that has done nothing yet, or that was left out. */
+export const nothingDone = (skipped: FinishResult['skipped'] = null): FinishResult =>
+	({ skipped, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null });
+
 /** One finish run. Never throws; the outcome goes to state and the result. */
 export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): Promise<FinishResult> {
-	const result: FinishResult = { skipped: null, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
+	const result = nothingDone();
 	const state = await loadFinishState(deps.store);
-	const hasToken = await deps.hasToken();
+	// Without access nobody is asked for anything, also not the app that holds the sign-in in Safari.
 	const hasAccess = deps.hasAccess ? await deps.hasAccess() : true;
+	const hasToken = hasAccess && await deps.hasToken();
 	result.skipped = shouldRun(trigger, state, hasToken, deps.now(), hasAccess);
 	if (!result.skipped && trigger !== 'now' && deps.hasWindow && !(await deps.hasWindow())) result.skipped = 'no-window';
 	if (result.skipped) return result;

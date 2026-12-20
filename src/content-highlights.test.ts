@@ -89,6 +89,8 @@ describe('the article as markdown', () => {
 	it('comes only when it is asked for, made in the page', async () => {
 		const ask = (more: object) => new Promise<any>((resolve) => { for (const l of h.listeners) l({ action: 'getPageContent', ...more }, {}, resolve); });
 		expect((await ask({})).markdown).toBeUndefined();
+		// Whoever reads a page in the background checks this address before the text is used.
+		expect((await ask({ scrollToLoad: true })).pageUrl).toBe(document.URL);
 		const { content, markdown } = await ask({ asMarkdown: true });
 		expect(content).toContain('<p>First paragraph of the post.</p>');
 		expect(markdown).toContain('First paragraph of the post.\n\nSecond paragraph of the post.');

@@ -10,7 +10,15 @@ if (location.origin === ORIGIN && window.top === window) {
 	// In Safari the app holds the sign-in, so there is no browser to connect and no token to take.
 	if (!IN_SAFARI_APP) document.documentElement.setAttribute('data-lazyreader-clipper', CLIPPER_PROTOCOL);
 	// A second flag for "Finish now": not every build with a clipper can finish a save.
-	if (canFinishArticles(chrome.runtime.getManifest())) document.documentElement.setAttribute(CLIPPER_FINISH_ATTR, '1');
+	if (canFinishArticles(chrome.runtime.getManifest())) {
+		const canFinish = () => document.documentElement.setAttribute(CLIPPER_FINISH_ATTR, '1');
+		if (!IN_SAFARI_APP) canFinish();
+		// Safari can allow the clipper on this site and no other. A press would then do nothing, so there is no button.
+		else chrome.runtime.sendMessage({ action: 'finishReady' }, (reply) => {
+			void chrome.runtime.lastError;
+			if (reply?.ready) canFinish();
+		});
+	}
 	window.addEventListener('message', (event: MessageEvent) => {
 		if (event.origin !== ORIGIN || event.source !== window) return;
 		const connectToken = IN_SAFARI_APP ? null : parseConnectMessage(event, window);

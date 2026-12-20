@@ -13,7 +13,7 @@ import { stoppable } from './job-limit';
 import { limitedFetch, limitedFetchText } from './limited-fetch';
 import { withTimeout } from './with-timeout';
 import {
-	FINISH_ORIGINS, loadFinishState, ReadGivenUp, runFinisher, saveFinishState, MAX_HTML_BYTES,
+	FINISH_ORIGINS, loadFinishState, nothingDone, ReadGivenUp, runFinisher, saveFinishState, MAX_HTML_BYTES,
 	type FinisherDeps, type FinishTrigger, type PageText,
 } from './waiting-finisher';
 
@@ -107,7 +107,8 @@ type Tab = Awaited<ReturnType<typeof browser.tabs.get>>;
 export interface OpenPage {
 	tabId: number;
 	loaded: () => Promise<void>;
-	// False once someone took the page over. What it shows then is theirs, and may be another page.
+	// False once the page is not ours to read any more. Someone took it over, and what it shows then is
+	// theirs and may be another page. Or it went on to a site the reader does not allow.
 	stillOurs?: () => Promise<boolean>;
 	close: () => Promise<void>;
 }
@@ -325,12 +326,12 @@ async function openOutOfSight(url: string, pressed: boolean): Promise<OpenPage |
 	return (windowId === null ? null : await openHiddenTab(url, windowId)) ?? openMinimizedWindow(url);
 }
 
-/** Runs one read of the page, and gives it up when the page was taken over meanwhile. */
+/** Runs one read of the page, and gives it up when the page is not ours any more by then. */
 async function reading<T>(page: OpenPage, read: () => Promise<T>): Promise<T> {
-	const giveUpIfTaken = async () => { if (page.stillOurs && !(await page.stillOurs())) throw new ReadGivenUp('The page was taken over'); };
+	const giveUpIfNotOurs = async () => { if (page.stillOurs && !(await page.stillOurs())) throw new ReadGivenUp('The page is not ours to read any more'); };
 	try {
-		const result = await read().catch(async (e) => { await giveUpIfTaken(); throw e; });
-		await giveUpIfTaken();
+		const result = await read().catch(async (e) => { await giveUpIfNotOurs(); throw e; });
+		await giveUpIfNotOurs();
 		return result;
 	} finally {
 		await page.close();
@@ -354,7 +355,10 @@ export function readArticle(opened: OpenPage, markdown: 'in the page' | 'in the 
 		await new Promise((r) => setTimeout(r, 1000));
 		const page = await withTimeout(extractFromTab(tabId, inPage), EXTRACT_CAP_MS, 'Page extraction');
 		if (!page || !page.content) return null;
-		const text = inPage ? String(page.markdown || '') : await contentToMarkdown(page.content, tab.url!);
+		// A page can move itself on after the check above. So the text comes with the address it was read at.
+		const readAt = String(page.pageUrl || '');
+		if (!isSafeFetchUrl(readAt)) return null;
+		const text = inPage ? String(page.markdown || '') : await contentToMarkdown(page.content, readAt);
 		return { text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
 	});
 }
@@ -441,7 +445,7 @@ export async function finishFree(): Promise<void> {
 }
 export async function runFinish(trigger: FinishTrigger, stop: AbortSignal, tools = makeDeps) {
 	while (inFlight && trigger !== 'poll') await inFlight.catch(() => {});
-	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
+	if (inFlight) return nothingDone('busy');
 	inFlight = (async () => {
 		try {
 			if (inFirefox()) await closeLeftovers(false);

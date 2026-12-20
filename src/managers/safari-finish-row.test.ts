@@ -12,18 +12,23 @@ const row = () => document.getElementById('finish-row')!;
 const toggle = () => document.getElementById('finish-row-switch') as HTMLInputElement;
 const line = () => document.getElementById('finish-row-line')!.textContent;
 
-async function open(opts: { permissions?: string[]; enabled?: boolean | null; allowed?: boolean; grants?: boolean; saves?: boolean } = {}) {
+const marks: string[] = [];
+
+async function open(opts: { permissions?: string[]; enabled?: boolean | null; allowed?: boolean; grants?: boolean; saves?: boolean; told?: boolean } = {}) {
 	const did: unknown[] = [];
+	const local: Record<string, any> = { 'finish:waiting': { enabled: opts.enabled ?? null }, ...(opts.told === false ? {} : { 'finish:toldAt': 1 }) };
+	marks.length = 0;
 	let allowed = opts.allowed ?? false;
 	document.body.innerHTML = new DOMParser().parseFromString(popup, 'text/html').body.innerHTML;
 	Object.assign(h.api, {
 		i18n: { getMessage: (key: string) => texts[key].message },
-		storage: { local: { get: async (key: string) => ({ [key]: { enabled: opts.enabled ?? null } }) } },
+		storage: { local: { get: async (key: string) => ({ [key]: local[key] }), set: async (v: object) => { Object.assign(local, v); } } },
+		action: { setBadgeText: async ({ text }: { text: string }) => { marks.push(text); } },
 		permissions: {
 			contains: async () => allowed,
 			request: async (what: unknown) => { did.push(what); allowed = opts.grants ?? false; return allowed; },
 		},
-		runtime: { sendMessage: async (m: unknown) => { did.push(m); return { ok: opts.saves ?? true }; } },
+		runtime: { sendMessage: async (m: any) => { did.push(m); if (opts.saves ?? true) local['finish:waiting'] = { enabled: m.enabled }; return { ok: opts.saves ?? true }; } },
 	});
 	vi.stubGlobal('chrome', { runtime: { getManifest: () => ({ permissions: opts.permissions ?? ['alarms'] }) } });
 	await (await import('./safari-finish-row')).showSafariFinishRow();
@@ -46,10 +51,25 @@ describe('the popup row in Safari on the Mac', () => {
 		expect([toggle().checked, line()]).toEqual([true, texts.finishRowHow.message]);
 	});
 	it('touched, it stays as it was left', async () => {
-		await open({ enabled: true });
-		expect([toggle().checked, line()]).toEqual([true, texts.finishRowNeedsAccess.message]);
+		await open({ enabled: true, allowed: true });
+		expect([toggle().checked, line()]).toEqual([true, texts.finishRowHow.message]);
 		await open({ enabled: false, allowed: true });
 		expect(toggle().checked).toBe(false);
+	});
+	it('turned on but without access it shows off, because nothing runs, and says what to allow', async () => {
+		await open({ enabled: true });
+		expect([toggle().checked, line()]).toEqual([false, texts.finishRowNeedsAccess.message]);
+	});
+	it('says once that it is on and opens tabs, and takes the mark off the button', async () => {
+		await open({ allowed: true, told: false });
+		expect([toggle().checked, line(), marks]).toEqual([true, texts.finishRowNotice.message, ['']]);
+		expect((await h.api.storage.local.get('finish:toldAt'))['finish:toldAt']).toBeGreaterThan(1);
+		await (await import('./safari-finish-row')).showSafariFinishRow();
+		expect(line()).toBe(texts.finishRowHow.message);
+	});
+	it('without access it has not told yet: the switch showed off', async () => {
+		await open({ told: false });
+		expect((await h.api.storage.local.get('finish:toldAt'))['finish:toldAt']).toBeUndefined();
 	});
 	it('turned on, it asks for every website and tells the background', async () => {
 		const did = await open({ grants: true });
@@ -57,10 +77,10 @@ describe('the popup row in Safari on the Mac', () => {
 		expect(did).toEqual([{ origins: ['https://*/*', 'http://*/*'] }, { action: 'finishSetEnabled', enabled: true }]);
 		expect(line()).toBe(texts.finishRowHow.message);
 	});
-	it('on without access, it says where to give it', async () => {
+	it('turned on and access refused: it goes back to off and says where to give it', async () => {
 		await open({ grants: false });
 		await press();
-		expect([toggle().checked, line()]).toEqual([true, texts.finishRowNeedsAccess.message]);
+		expect([toggle().checked, line()]).toEqual([false, texts.finishRowNeedsAccess.message]);
 	});
 	it('turned off, it asks for nothing', async () => {
 		const did = await open({ enabled: true, allowed: true });
@@ -68,7 +88,7 @@ describe('the popup row in Safari on the Mac', () => {
 		expect(did).toEqual([{ action: 'finishSetEnabled', enabled: false }]);
 	});
 	it('goes back when the choice was not kept', async () => {
-		await open({ saves: false });
+		await open({ saves: false, enabled: false, grants: true });
 		await press();
 		expect(toggle().checked).toBe(false);
 	});

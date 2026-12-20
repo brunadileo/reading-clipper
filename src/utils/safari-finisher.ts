@@ -4,7 +4,8 @@
 // - A page is read in a tab behind the open one. Safari cannot hide a tab, and it brings
 //   every new window to the front.
 // - A request from the background carries no sign-in, so what it brings is never the text.
-//   It only tells that a page is gone, is a file, or leads to a place that must not be read.
+//   It only tells that a page is better not opened: gone, a file, or on a place that must not be
+//   read. Signed in, the same page may be fine, so that is never held against the save.
 // - There is no settings page, and no sync whose schedule this could be a part of.
 import browser from './browser-polyfill';
 import { finishSupported } from './finish-support';
@@ -13,9 +14,9 @@ import { runLimited } from './job-limit';
 import { REQUEST_LIMIT_MS } from './limited-fetch';
 import { startBeating } from './run-alive';
 import { appConnected, askThroughApp, type NativeSend } from './safari-app';
-import { SAFARI_STARTS_ON, SAFARI_TABS_PER_CHECK } from './safari-finish-options';
+import { SAFARI_STARTS_ON, SAFARI_TABS_PER_CHECK, TOLD_KEY } from './safari-finish-options';
 import { waitingApi } from './waiting-api';
-import { FINISH_ORIGINS, isEnabled, loadFinishState, ReadGivenUp, saveFinishState, type FinisherDeps, type FinishTrigger, type PageText } from './waiting-finisher';
+import { FINISH_ORIGINS, isEnabled, loadFinishState, nothingDone, ReadGivenUp, saveFinishState, type FetchedPage, type FinisherDeps, type FinishResult, type FinishTrigger, type PageText } from './waiting-finisher';
 import { fetchPage, forget, normalWindow, ownPageSender, readArticle, remember, runFinish, stopWith, trustedSender, type OpenPage } from './waiting-runner';
 import { withTimeout } from './with-timeout';
 
@@ -28,6 +29,8 @@ const CHECKED_KEY = 'finish:checkStartedAt';
 const TAB_KEY = 'finish:openTabId';
 const TAB_LOAD_CAP_MS = 15_000;
 const LOOK_EVERY_MS = 250;
+// How long a background that just started waits to hear which tab was clicked. That click may be what started it.
+const HEAR_CLICKS_MS = 500;
 
 const store = {
 	get: async (key: string) => (await browser.storage.local.get(key))[key],
@@ -43,6 +46,18 @@ const sendToApp: NativeSend = (message) =>
 async function mayRead(origins: string[]): Promise<boolean> {
 	try { return await browser.permissions.contains({ origins }); } catch { return false; }
 }
+
+/** Whether Safari lets the clipper read this page. It can allow all sites but one, and then tells no address for that one. */
+async function mayReadPage(url: string | undefined): Promise<boolean> {
+	if (!url) return false;
+	const { protocol, hostname } = new URL(url);
+	return mayRead([`${protocol}//${hostname}/*`]);
+}
+
+const told = async () => typeof (await store.get(TOLD_KEY)) === 'number';
+
+/** Whether tabs may open: every website is allowed, and the popup has said what will happen. */
+const ready = async () => (await mayRead(FINISH_ORIGINS)) && (await told());
 
 /** The page in a new tab behind the open one, without sound. */
 async function openTabBehind(url: string): Promise<OpenPage | null> {
@@ -73,20 +88,35 @@ async function openTabBehind(url: string): Promise<OpenPage | null> {
 			}
 		},
 		// A tab that was closed is no longer ours either.
-		stillOurs: async () => !taken && !!(await browser.tabs.get(tabId).catch(() => null)),
+		stillOurs: async () => {
+			const tab = await browser.tabs.get(tabId).catch(() => null);
+			return !!tab && await mayReadPage(tab.url) && !taken;
+		},
 		close: async () => {
 			browser.tabs.onActivated.removeListener(onActivated);
-			if (taken) return;
+			// Once more: it may have been clicked before its id was written down.
+			if (taken) return forget(TAB_KEY);
 			await browser.tabs.remove(tabId).catch(() => {});
 			await forget(TAB_KEY);
 		},
 	};
 }
 
-/** Closes a tab that a background left open when it stopped in the middle, unless someone is looking at it. */
+const leftTab = async (): Promise<unknown> => (await (chrome as any).storage?.session?.get(TAB_KEY))?.[TAB_KEY];
+
+/** Someone looked at a tab. If it is the one a page was read in, it is theirs from now on, also after this background stopped. */
+async function letGo(tabId: number): Promise<void> {
+	if ((await leftTab()) !== tabId) return;
+	await forget(TAB_KEY);
+	await browser.tabs.update(tabId, { muted: false }).catch(() => {});
+}
+
+/** Closes a tab that a background left open when it stopped in the middle, unless someone looked at it since. */
 async function closeLeftTab(): Promise<void> {
 	try {
-		const tabId = (await (chrome as any).storage?.session?.get(TAB_KEY))?.[TAB_KEY];
+		if (typeof (await leftTab()) !== 'number') return;
+		await pause(HEAR_CLICKS_MS);
+		const tabId = await leftTab();
 		if (typeof tabId !== 'number') return;
 		if (!(await browser.tabs.get(tabId)).active) await browser.tabs.remove(tabId);
 	} catch { /* closed already */ }
@@ -96,11 +126,19 @@ let leftTabClosed: Promise<void> = Promise.resolve();
 
 async function readInTab(url: string): Promise<PageText | null> {
 	// Safari lets a reader refuse one site. That says nothing about the save, so it is not a failed try.
-	const { protocol, hostname } = new URL(url);
-	if (!(await mayRead([`${protocol}//${hostname}/*`]))) throw new ReadGivenUp('This site is not allowed');
+	if (!(await mayReadPage(url))) throw new ReadGivenUp('This site is not allowed');
 	const opened = await openTabBehind(url);
 	// The background has no DOM here, so the page turns its own article into text.
 	return opened && readArticle(opened, 'in the page');
+}
+
+/** What a request without a sign-in tells about the page. It may be wrong for someone who is signed in, so it costs no try. */
+async function lookAt(url: string): Promise<FetchedPage> {
+	const page = await fetchPage(url, false);
+	if (page.status === 404 || page.status === 410) throw new ReadGivenUp('Not there without a sign-in');
+	if (page.isFile) throw new ReadGivenUp('A file without a sign-in');
+	if (!isSafeFetchUrl(page.finalUrl)) throw new ReadGivenUp('Leads to a place that must not be read');
+	return { ...page, html: '' };
 }
 
 export async function safariDeps(_pressed: boolean, stop: AbortSignal): Promise<FinisherDeps> {
@@ -114,7 +152,7 @@ export async function safariDeps(_pressed: boolean, stop: AbortSignal): Promise<
 		hasToken: () => appConnected(sendToApp).catch(() => false),
 		hasAccess: () => mayRead(FINISH_ORIGINS),
 		hasWindow: async () => (await normalWindow()) !== null,
-		fetchPage: async (url) => ({ ...(await fetchPage(url, false)), html: '' }),
+		fetchPage: lookAt,
 		extractHtml: async () => ({ text: '', title: '' }),
 		openForExtraction: readInTab,
 		sleep: pause,
@@ -131,6 +169,21 @@ async function run(trigger: FinishTrigger) {
 	}
 }
 
+let pressed = false;
+/**
+ * A press on "Finish now". It takes up to 20 saves and tries again those that failed within the
+ * hour, so a second press while one is going or waits for its turn must not add a run.
+ */
+async function pressedRun(): Promise<FinishResult> {
+	if (pressed) return nothingDone('busy');
+	pressed = true;
+	try {
+		return (await ready()) ? await run('now') : nothingDone('no-access');
+	} finally {
+		pressed = false;
+	}
+}
+
 /**
  * The automatic check. `due` leaves it out when the last one began less than 4 minutes ago:
  * two things start it, the alarm and any page that finishes loading. Safari may put an
@@ -140,8 +193,14 @@ export async function checkWaiting(due: 'now' | 'when due' = 'when due'): Promis
 	if (!isEnabled(await loadFinishState(store), true, SAFARI_STARTS_ON)) return;
 	// Before the time is written down, so that the first check does not have to wait once access is given.
 	if (!(await mayRead(FINISH_ORIGINS))) return;
-	const last = await store.get(CHECKED_KEY);
-	const since = Date.now() - (typeof last === 'number' ? last : 0);
+	if (!(await told())) {
+		// Safari has no notifications for an extension. A mark on the button asks for a look at the popup.
+		await browser.action.setBadgeText({ text: '1' });
+		return;
+	}
+	// Counted from the notice too, which leaves time to turn it off before the first tab.
+	const last = Math.max(...(await Promise.all([store.get(CHECKED_KEY), store.get(TOLD_KEY)])).map((at) => (typeof at === 'number' ? at : 0)));
+	const since = Date.now() - last;
 	if (due === 'when due' && since >= 0 && since < CHECK_GAP_MS) return;
 	await store.set(CHECKED_KEY, Date.now());
 	await run('poll').catch((e) => console.warn('The check for waiting saves did not finish.', e));
@@ -151,11 +210,14 @@ async function setEnabled(enabled: boolean): Promise<void> {
 	const state = await loadFinishState(store);
 	state.enabled = enabled;
 	await saveFinishState(store, state);
+	// Whoever turns it on has just read what it does, right beside the switch.
+	if (enabled && !(await told())) await store.set(TOLD_KEY, Date.now());
 }
 
 /** Nothing happens on the iPhone and iPad: their manifest has no alarms (finish-support.ts). */
 export function initSafariFinisher(): void {
 	if (!finishSupported()) return;
+	browser.tabs.onActivated.addListener(({ tabId }) => void letGo(tabId));
 	leftTabClosed = closeLeftTab();
 	void (async () => {
 		// Making it again on every start would restart its 5 minutes each time.
@@ -175,9 +237,14 @@ export function initSafariFinisher(): void {
 			}, (e) => sendResponse({ ok: false, error: String(e) }));
 			return true;
 		}
+		// lazyreader.app asks before it shows its button.
+		if (req?.action === 'finishReady' && trustedSender(sender)) {
+			void ready().then((yes) => sendResponse({ ready: yes }));
+			return true;
+		}
 		// A press on lazyreader.app. It works with the switch off too, as in the other browsers.
 		if (req?.action === 'finishNow' && trustedSender(sender)) {
-			run('now').then((result) => sendResponse({ ok: true, result }), (e) => sendResponse({ ok: false, error: String(e) }));
+			pressedRun().then((result) => sendResponse({ ok: true, result }), (e) => sendResponse({ ok: false, error: String(e) }));
 			return true;
 		}
 		return undefined;

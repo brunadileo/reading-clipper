@@ -1138,6 +1138,9 @@
 	"finishRowHow": {
 		"message": "Opens each one in a tab behind this one, reads it and closes the tab."
 	},
+	"finishRowNotice": {
+		"message": "New, and on: each one opens in a tab behind this one, is read, and closes. You can turn it off here."
+	},
 	"finishRowNeedsAccess": {
 		"message": "Waiting for your OK: in Safari's settings, under Extensions, allow Lazy Reader on every website."
 	},
