@@ -5,7 +5,7 @@ import { loadReadingSettings } from './storage-utils';
 import { createWaitingApi } from './waiting-api';
 import { isSafeFetchUrl } from './full-text-check';
 import { FEED_WINDOW_CAP_MS, isCheckPageTitle, pickFeedText, type FeedTabSnapshot } from './feed-read';
-import { isOwnPageSender } from './sync-schedule';
+import { isOwnPageSender, syncGoing } from './sync-schedule';
 import { readYouTubeTranscript } from './youtube-transcript';
 import { finishSupported } from './finish-support';
 import { contentToMarkdown, extractHtml, releaseHtmlReader } from './html-reader';
@@ -405,16 +405,19 @@ export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<Fin
 		openForExtraction: (url) => openForExtraction(url, pressed),
 		// READ-414: a followed site's feed behind a bot check.
 		readFeedInWindow: (url) => readFeedInWindow(url, pressed),
+		syncGoing,
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
 	};
 	return stoppable(deps, WAITS, stop);
 }
 
-// One run at a time. The sequence sees to that too, except for a run that went on after its
-// time was up (job-limit.ts).
+// One run at a time finishes saves. The 5 minute check runs beside a sync, whose own finish
+// step or a press can come while the check is at it: those wait for it and then run. The check
+// itself has nothing to add to a run that is going, and the next one is 5 minutes away.
 let inFlight: ReturnType<typeof runFinisher> | null = null;
 export async function runFinish(trigger: FinishTrigger, stop: AbortSignal) {
+	while (inFlight && trigger !== 'poll') await inFlight.catch(() => {});
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
 	inFlight = (async () => {
 		try {

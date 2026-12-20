@@ -25,7 +25,7 @@ import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported } from './finish-support';
 import { ownPageSender, runFinish, trustedSender } from './waiting-runner';
 import { IS_STORE_BUILD } from './store-build';
-import { stoppable } from './job-limit';
+import { runLimited, stoppable } from './job-limit';
 import { limitedFetchText } from './limited-fetch';
 import { startBeating } from './run-alive';
 import { isEnabled, loadFinishState } from './waiting-finisher';
@@ -299,14 +299,24 @@ async function ensurePollAlarm(): Promise<void> {
 }
 
 /**
- * The 5 minute check: finish waiting saves, under the same lock as every sync. It
- * always asks, also when nothing waited last time: the answer is the only way to
- * learn that something does. The finisher's own switch turns it off.
+ * The 5 minute check: finish waiting saves. It always asks, also when nothing waited
+ * last time: the answer is the only way to learn that something does. The finisher's own
+ * switch turns it off.
+ * It does not take the lock of the syncs, since one of them can go on for 20 minutes and
+ * longer. runFinish sees to it that one run at a time finishes saves. Nor does it write
+ * to the schedule: that line is about syncs.
  */
-export function runPoll() {
+export async function runPoll(): Promise<void> {
 	const job = buildJobs(false).find((j) => j.id === 'finish')!;
-	job.run = async (stop) => finishLine(await runFinish('poll', stop));
-	return runSequence([job], sequenceDeps, 'poll', { recordRun: false, quiet: true, wakeJob: wakeJob() });
+	if (!(await job.enabled())) return;
+	const stopBeating = await startBeating();
+	try {
+		await runLimited((stop) => runFinish('poll', stop));
+	} catch (e) {
+		console.warn('The 5 minute check did not finish.', e);
+	} finally {
+		stopBeating();
+	}
 }
 
 /** Pure: the syncRun message the row Sync buttons send. All four services are accepted. */

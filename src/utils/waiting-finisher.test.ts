@@ -598,7 +598,7 @@ describe('needs_transcript items (READ-38)', () => {
 	});
 
 	it('a push run keeps the blocked rule: one read, later videos untouched and not marked as tried', async () => {
-		const { deps, store, transcriptCalls, provided } = setup({
+		const { deps, store, transcriptCalls, provided, advance } = setup({
 			items: [video(1), video(2), video(3), item(4)],
 			transcript: () => ({ text: null, blocked: true }),
 			pages: () => ({ status: 200, html: full() }),
@@ -608,7 +608,11 @@ describe('needs_transcript items (READ-38)', () => {
 		expect(r.transcriptsBlocked).toBe(true);
 		expect(Object.keys(store.data[FINISH_KEY].triedAt).sort()).toEqual(['i4', 'v1']);
 		expect(provided).toEqual([{ id: 'i4', text: full() }]);
-		await runFinisher(deps, 'push'); // the next wake reads one video (v2), not v1 again
+		await runFinisher(deps, 'push'); // within the hour YouTube is left alone
+		expect(transcriptCalls).toHaveLength(1);
+		advance(TRANSCRIPT_PAUSE_MS);
+		store.data[FINISH_KEY].triedAt.v1 += TRANSCRIPT_PAUSE_MS; // v1 still rests
+		await runFinisher(deps, 'push'); // then one video is read, v2
 		expect(transcriptCalls).toEqual(['vid00000001', 'vid00000002']);
 	});
 
@@ -1205,6 +1209,56 @@ describe('saves that rest are left out of the question', () => {
 		expect(known([listed], ['left', 'old'])).toEqual(['listed', 'left', 'recent']);
 		// A full answer had no place for more, so what is missing from it may still wait.
 		expect(known([listed, ...Array.from({ length: LIST_PAGE - 1 }, (_, i) => item(i + 1))], [])).toEqual(['listed', 'left', 'gone', 'recent']);
+	});
+});
+
+describe('videos that YouTube refuses do not stand in the way of articles', () => {
+	const MIN = 60_000;
+	const T0 = 10_000_000;
+	const refused = async () => ({ text: null, blocked: true }) as any;
+	const videos = Array.from({ length: 25 }, (_, i) => video(i + 1));
+	// Newer than every video.
+	const article = item(99);
+
+	it('the check reads the article behind a full page of waiting videos', async () => {
+		const t = setup({ items: [...videos, article], page: LIST_PAGE, extract: () => full() });
+		t.deps.readTranscript = refused;
+		await runFinisher(t.deps, 'poll');
+		expect(t.provided).toEqual([]);
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(t.listed[1]).toEqual(['needs_text']);
+		expect(t.provided.map((p) => p.id)).toEqual(['i99']);
+	});
+	it('so does the hourly run, which also asks for feeds', async () => {
+		const t = setup({ items: [...videos, article], page: LIST_PAGE, extract: () => full(), state: { transcriptsOffAt: T0 - 30 * MIN } });
+		await runFinisher(t.deps, 'alarm');
+		expect(t.listed).toEqual([['needs_text', 'needs_feed']]);
+		expect(t.provided.map((p) => p.id)).toEqual(['i99']);
+	});
+	it('a refusal in the middle of a run leaves the places of the other videos to the articles', async () => {
+		const t = setup({ items: [...videos.slice(0, 15), article], page: LIST_PAGE, extract: () => full() });
+		t.deps.readTranscript = refused;
+		await runFinisher(t.deps, 'alarm');
+		expect(t.provided.map((p) => p.id)).toEqual(['i99']);
+		// One was read and refused. The others were not tried.
+		expect(Object.keys(t.store.data[FINISH_KEY].triedAt)).toEqual([videos[0].id, 'i99']);
+	});
+	it('what is known of the videos stays while they are not asked for', async () => {
+		const id = videos[0].id;
+		const known = { attempts: { [id]: 2 }, softMisses: { [id]: 1 }, triedAt: { [id]: T0 - 30 * 60 * MIN } };
+		const t = setup({ items: [...videos, article], page: LIST_PAGE, extract: () => full(), state: { ...known, transcriptsOffAt: T0 - MIN } });
+		await runFinisher(t.deps, 'poll');
+		await runFinisher(t.deps, 'alarm');
+		expect(t.store.data[FINISH_KEY]).toMatchObject(known);
+	});
+	it('the check leaves videos to the sync it runs beside; a press asks for everything', async () => {
+		const t = setup({ items: [video(1), article], extract: () => full() });
+		t.deps.syncGoing = () => true;
+		await runFinisher(t.deps, 'poll');
+		expect([t.listed, t.transcriptCalls]).toEqual([[['needs_text']], []]);
+		await runFinisher(t.deps, 'now');
+		expect([t.listed[1], t.transcriptCalls.length]).toEqual([undefined, 1]);
 	});
 });
 

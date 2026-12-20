@@ -2,6 +2,12 @@
 import browser from './browser-polyfill';
 import { BEAT_KEY, BEAT_MS, type Beat } from './sync-schedule';
 
+// The 5 minute check runs beside a sync, so two runs can be going. They share one beat,
+// which counts from the first and ends with the last.
+let runs = 0;
+let timer: ReturnType<typeof setInterval> | undefined;
+let firstBeat: Promise<void> | undefined;
+
 /**
  * Keeps the background alive and leaves a sign of life in storage, every 20 seconds.
  *
@@ -12,14 +18,22 @@ import { BEAT_KEY, BEAT_MS, type Beat } from './sync-schedule';
  * Resolves to the function that ends it, once the first sign of life is written.
  */
 export async function startBeating(): Promise<() => void> {
-	const since = Date.now();
-	const beat = async () => {
-		try {
-			const alive: Beat = { since, at: Date.now() };
-			await Promise.all([browser.runtime.getPlatformInfo(), browser.storage.local.set({ [BEAT_KEY]: alive })]);
-		} catch { /* the next one is 20 seconds away */ }
+	if (++runs === 1) {
+		const since = Date.now();
+		const beat = async () => {
+			try {
+				const alive: Beat = { since, at: Date.now() };
+				await Promise.all([browser.runtime.getPlatformInfo(), browser.storage.local.set({ [BEAT_KEY]: alive })]);
+			} catch { /* the next one is 20 seconds away */ }
+		};
+		timer = setInterval(() => void beat(), BEAT_MS);
+		firstBeat = beat();
+	}
+	await firstBeat;
+	let ended = false;
+	return () => {
+		if (ended) return;
+		ended = true;
+		if (--runs === 0) clearInterval(timer);
 	};
-	await beat();
-	const timer = setInterval(() => void beat(), BEAT_MS);
-	return () => clearInterval(timer);
 }

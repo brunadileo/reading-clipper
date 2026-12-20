@@ -27,6 +27,22 @@ describe('startBeating', () => {
 		await vi.advanceTimersByTimeAsync(10 * BEAT_MS);
 		expect(saved).toHaveLength(4);
 	});
+	it('two runs at once share one beat, which counts from the first and ends with the last', async () => {
+		const sync = await startBeating();
+		await vi.advanceTimersByTimeAsync(BEAT_MS);
+		const check = await startBeating();
+		expect(saved).toHaveLength(2);
+		sync();
+		// Ended twice by mistake: the other run still keeps its beat.
+		sync();
+		await vi.advanceTimersByTimeAsync(BEAT_MS);
+		expect(saved.map((b) => b.since)).toEqual([1_000_000, 1_000_000, 1_000_000]);
+		check();
+		await vi.advanceTimersByTimeAsync(5 * BEAT_MS);
+		expect(saved).toHaveLength(3);
+		(await startBeating())();
+		expect(saved[3].since).toBe(1_000_000 + 7 * BEAT_MS);
+	});
 	it('goes on when one call fails', async () => {
 		api.runtime.getPlatformInfo.mockRejectedValueOnce(new Error('no'));
 		const stop = await startBeating();

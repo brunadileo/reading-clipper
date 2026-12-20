@@ -7,7 +7,7 @@ import { checkFullText, isSafeFetchUrl, pickBestText } from './full-text-check';
 import { FEED_MAX_ROUNDS, feedTextFits } from './feed-read';
 import { fitReadingText } from './reading-sender';
 import { CUT_OFF, isRunning, type Beat } from './sync-schedule';
-import { LIST_PAGE, SKIP_LIMIT, type ProvideResult, type WaitingApi, type WaitingCode, type WaitingItem } from './waiting-api';
+import { ALL_CODES, LIST_PAGE, SKIP_LIMIT, type ProvideResult, type WaitingApi, type WaitingCode, type WaitingItem } from './waiting-api';
 import { countWords, type SyncStore } from './sync-core';
 import type { TranscriptRead } from './youtube-sync';
 
@@ -145,6 +145,8 @@ export interface FinisherDeps {
 	// READ-414: the raw feed text from a minimized window, once the site's bot check has passed.
 	// Null when it never did, or the page could not be opened. Omitted: feeds are read by fetch only.
 	readFeedInWindow?: (url: string) => Promise<string | null>;
+	// True while a sync is going. The 5 minute check runs beside it.
+	syncGoing?: () => boolean;
 	sleep: (ms: number) => Promise<void>;
 	now: () => number;
 	random?: () => number;
@@ -204,18 +206,19 @@ export function restingSaves(state: FinishState, now: number): string[] {
  * - A try of the last hour is kept whatever the answer says: the save may be a feed, which
  *   the 5 minute check does not ask for, or come back to the list minutes after it left.
  * - One that was left out on request, or that had no place in a full answer, may still wait.
- *   It is forgotten after 8 days. Forgetting it sooner would start its count of tries again,
- *   and it would never be given up.
+ *   So may any save when the question left out a kind (allKinds false). It is forgotten
+ *   after 8 days. Forgetting it sooner would start its count of tries again, and it would
+ *   never be given up.
  * - Any other save that is missing waits no more.
  */
-export function stillKnown(items: WaitingItem[], skipped: readonly string[], triedAt: Record<string, number>, now: number): (id: string) => boolean {
+export function stillKnown(items: WaitingItem[], skipped: readonly string[], triedAt: Record<string, number>, now: number, allKinds = true): (id: string) => boolean {
 	const listed = new Set(items.map((i) => i.id));
 	const leftOut = new Set(skipped);
 	const full = items.filter((i) => i.code !== 'needs_feed').length >= LIST_PAGE;
 	return (id) => {
 		if (listed.has(id)) return true;
 		const age = now - (triedAt[id] ?? 0);
-		return age < ITEM_RETRY_MS || ((full || leftOut.has(id)) && age < FORGET_AFTER_MS);
+		return age < ITEM_RETRY_MS || ((full || !allKinds || leftOut.has(id)) && age < FORGET_AFTER_MS);
 	};
 }
 
@@ -363,10 +366,15 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	try {
 		// The server names the oldest saves, a page at most, so saves that rest would take the places of newer ones.
 		const skip = trigger === 'now' ? [] : restingSaves(state, deps.now()).slice(0, SKIP_LIMIT);
-		const listed = await deps.api.list({ ...(poll ? { codes: POLL_CODES } : {}), ...(trigger === 'now' ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
+		// Videos that are left alone would take the same places, so they are not asked for: for an hour after
+		// YouTube refused, and by the check while a sync goes on, which may be reading YouTube itself.
+		const refusedLately = state.transcriptsOffAt !== null && deps.now() - state.transcriptsOffAt < TRANSCRIPT_PAUSE_MS;
+		const noVideos = trigger !== 'now' && (refusedLately || (poll && !!deps.syncGoing?.()));
+		const codes = (poll ? POLL_CODES : ALL_CODES).filter((c) => !noVideos || c !== 'needs_transcript');
+		const listed = await deps.api.list({ ...(poll || noVideos ? { codes } : {}), ...(trigger === 'now' ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
 		guard(listed);
 		if (!listed.ok) throw new StopRun('error', listed.error || 'Could not read the waiting list');
-		const keep = stillKnown(listed.items, skip, state.triedAt, deps.now());
+		const keep = stillKnown(listed.items, skip, state.triedAt, deps.now(), !noVideos);
 		state.attempts = keepOnly(state.attempts, keep);
 		state.softMisses = keepOnly(state.softMisses ?? {}, keep);
 		state.triedAt = keepOnly(state.triedAt, keep);
@@ -387,21 +395,22 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		// Transcript items only when this browser can read them; automatic runs
 		// (push included) leave an item alone for an hour after a try, and for a day before its last one.
 		const auto = trigger !== 'now';
-		const videosPaused = poll && state.transcriptsOffAt !== null && deps.now() - state.transcriptsOffAt < TRANSCRIPT_PAUSE_MS;
 		const todo = listed.items
-			.filter((i) => i.code !== 'needs_transcript' || (!!deps.readTranscript && !videosPaused))
-			.filter((i) => { const t = state.triedAt[i.id]; return !auto || t === undefined || deps.now() - t >= retryAfterMs(state.attempts[i.id] ?? 0); })
-			.slice(0, limit);
+			.filter((i) => i.code !== 'needs_transcript' || (!!deps.readTranscript && !noVideos))
+			.filter((i) => { const t = state.triedAt[i.id]; return !auto || t === undefined || deps.now() - t >= retryAfterMs(state.attempts[i.id] ?? 0); });
 
-		let first = true;
+		let taken = 0;
 		let transcriptsOff = false;
 		const stopTranscripts = () => { transcriptsOff = true; state.transcriptsOffAt = deps.now(); };
 		let unclearInRow = 0;
 		// Written down before the read: a background that is stopped during it must not read the same save again minutes later.
 		const markTried = async (id: string) => { state.triedAt[id] = deps.now(); await save(); };
 		for (const item of todo) {
-			if (!first) await deps.sleep(jitter(deps, 2000, 4000));
-			first = false;
+			// YouTube refused in this run. Not the fault of this video: no attempt counted, not marked as tried,
+			// and it takes no place from the saves after it. One that is given up needs no read.
+			if (item.code === 'needs_transcript' && transcriptsOff && (state.attempts[item.id] ?? 0) < MAX_ITEM_ATTEMPTS) continue;
+			if (++taken > limit) break;
+			if (taken > 1) await deps.sleep(jitter(deps, 2000, 4000));
 			endIfStopped();
 			signOfLife();
 
@@ -417,8 +426,6 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 			if (item.code === 'needs_transcript') {
 				// Given up on earlier but the mark was refused: retry the mark, no new read.
 				let giveUp = (state.attempts[item.id] ?? 0) >= MAX_ITEM_ATTEMPTS;
-				// Not this item's fault: no attempt counted and not marked as tried, so the next run reads it.
-				if (!giveUp && transcriptsOff) continue;
 				await markTried(item.id);
 				if (!giveUp) {
 					const videoId = youtubeVideoId(item.url);

@@ -218,3 +218,32 @@ describe('where a page is opened to be read', () => {
 		});
 	}
 });
+
+describe('two runs that finish saves', () => {
+	const api = browser as any;
+	const get = api.storage.local.get;
+	const contains = api.permissions?.contains;
+	afterEach(() => { vi.unstubAllGlobals(); api.storage.local.get = get; if (api.permissions) api.permissions.contains = contains; });
+
+	test('a sync waits for the 5 minute check and then runs; a check does not wait', async () => {
+		api.storage.local.get = async () => ({ readingToken: 'a-token', readingCaptureUrl: 'https://reader.example.com/api/capture' });
+		api.permissions = { ...api.permissions, contains: async () => true };
+		const asked: unknown[] = [];
+		const answers: Array<() => void> = [];
+		vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+			asked.push(JSON.parse(String(init.body)).codes.length);
+			await new Promise<void>((resolve) => { answers.push(resolve); });
+			return new Response('{"items":[]}', { status: 200 });
+		});
+		const check = runFinish('poll', going);
+		await vi.waitFor(() => expect(asked).toEqual([2]));
+		const sync = runFinish('alarm', going);
+		expect((await runFinish('poll', going)).skipped).toBe('busy');
+		expect(asked).toEqual([2]);
+		answers[0]();
+		expect((await check).skipped).toBeNull();
+		await vi.waitFor(() => expect(asked).toEqual([2, 3]));
+		answers[1]();
+		expect((await sync).skipped).toBeNull();
+	});
+});

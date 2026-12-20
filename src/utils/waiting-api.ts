@@ -20,7 +20,7 @@ import { isTransientSend } from './sync-core';
 
 export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
-const ALL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript', 'needs_feed'];
+export const ALL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript', 'needs_feed'];
 
 // The server names this many saves at most, the oldest first (feeds come on top of them),
 // and looks at this many ids of `skip`.

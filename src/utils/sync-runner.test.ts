@@ -43,9 +43,10 @@ const listeners: Array<(req: unknown, sender: unknown, send: (r?: any) => void) 
 let ownPage = true;
 let finishes = true;
 let answer: string | null = null;
+const saved: Record<string, unknown> = {};
 vi.mock('./browser-polyfill', () => ({
 	default: {
-		storage: { local: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } },
+		storage: { local: { get: vi.fn(async () => ({ ...saved })), set: vi.fn(async () => {}) } },
 		runtime: {
 			onMessage: { addListener: (fn: any) => { listeners.push(fn); } },
 			onInstalled: { addListener: () => {} },
@@ -164,7 +165,7 @@ describe('the 5 minute check', () => {
 		return { held, created, fire: (name: string) => onAlarm({ name }) };
 	}
 	const settled = () => new Promise((r) => setTimeout(r, 0));
-	afterEach(() => { vi.unstubAllGlobals(); finishes = true; answer = null; });
+	afterEach(() => { vi.unstubAllGlobals(); finishes = true; answer = null; delete saved.readingToken; });
 
 	it('gets its own alarm every 5 minutes, beside the sync alarm', async () => {
 		const a = fakeAlarms();
@@ -186,16 +187,19 @@ describe('the 5 minute check', () => {
 		await settled();
 		expect(a.created).toEqual([SYNC_ALARM]);
 	});
-	it('runs the finish job alone as a poll, under the lock, leaving the schedule as it was', async () => {
+	it('finishes saves beside the syncs: it neither takes their lock nor writes to their schedule', async () => {
+		saved.readingToken = 'a-token';
 		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);
 		initSyncRunner();
 		await a.fire(POLL_ALARM);
-		expect(seq).toHaveLength(1);
-		expect(seq[0].trigger).toBe('poll');
-		expect(seq[0].jobs.map((j) => j.id)).toEqual(['finish']);
-		expect(seq[0].opts).toMatchObject({ quiet: true, recordRun: false });
-		await seq[0].jobs[0].run();
 		expect(calls).toEqual(['finish:poll']);
+		expect(seq).toEqual([]);
+	});
+	it('does nothing without a token', async () => {
+		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);
+		initSyncRunner();
+		await a.fire(POLL_ALARM);
+		expect(calls).toEqual([]);
 	});
 	it('a sync that comes due during another run tries again a minute later', async () => {
 		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);

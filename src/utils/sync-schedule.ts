@@ -68,7 +68,7 @@ export function isDue(freq: SyncFrequency, lastRunAt: number | null, now: number
  */
 export const manualOnly = (manual: boolean, isOn: () => Promise<boolean>) => async (): Promise<boolean> => manual && (await isOn());
 
-export type SequenceTrigger = 'alarm' | 'startup' | 'idle' | 'now' | 'older' | 'finish-now' | 'finish-push' | 'poll';
+export type SequenceTrigger = 'alarm' | 'startup' | 'idle' | 'now' | 'older' | 'finish-now' | 'finish-push';
 
 export interface ScheduleState {
 	frequency: SyncFrequency;
@@ -139,34 +139,13 @@ export interface SequenceResult {
 	ran: Array<{ id: string; ok: boolean; message: string }>;
 }
 
-// The lock. The browser has one background at a time, and every run goes through here,
-// so this is all it takes. A running flag in storage is only for Settings to show: the
+// The lock of the syncs. The browser has one background at a time, and every sync goes
+// through here, so this is all it takes. A running flag in storage is only for Settings to show: the
 // background can be stopped in the middle of a run, and then the flag stays.
 let inFlight = false;
 
-// The 5 minute check that holds the lock: what it runs, and when it lets go.
-let runningCheck: { name: string; ended: Promise<void> } | null = null;
-// A press waits for that check to end. One is enough: the next finds a sync going, as it would in any other.
-let pressWaiting = false;
-
-const isPress = (trigger: SequenceTrigger): boolean => trigger === 'now' || trigger === 'older' || trigger === 'finish-now';
-
-/**
- * A press during the 5 minute check: shown as a running sync from now on, so Settings
- * says what it waits for, and it runs when the check ends.
- */
-async function waitForCheck(check: NonNullable<typeof runningCheck>, deps: SequenceDeps): Promise<void> {
-	pressWaiting = true;
-	try {
-		const state = await loadSchedule(deps.store);
-		state.running = true;
-		state.lastAttemptAt = deps.now();
-		state.step = { index: 1, total: 1, name: check.name };
-		await saveSchedule(deps.store, state);
-	} catch { /* only the status line misses out */ }
-	await check.ended;
-	pressWaiting = false;
-}
+/** A sync is going now. */
+export const syncGoing = (): boolean => inFlight;
 
 /** Nothing runs any more: the stored flag goes, best-effort. */
 async function clearRunning(store: SyncStore): Promise<void> {
@@ -182,12 +161,10 @@ async function clearRunning(store: SyncStore): Promise<void> {
  * Run the enabled jobs strictly in the given order. Scheduled triggers (alarm,
  * startup, idle) run only when a full interval has passed and the frequency is
  * not "manual"; 'now', 'older' and 'finish-now' run at once. A second trigger
- * while a run is going is ignored, except a press during the 5 minute check, which
- * runs right after it. Never throws.
+ * while a run is going is ignored. Never throws.
  * A running flag left in storage by a run that died holds nothing back.
  * recordRun false (Load older, web Finish now) leaves the schedule's clock alone.
- * quiet (the 5 minute check) takes the lock and writes nothing to the schedule: its
- * status line is about syncs, and a failed one must not be replaced minutes later.
+ * The 5 minute check does not come here: it runs beside a sync (sync-runner.ts).
  * wakeJob: when a push wake arrived during the run (PENDING_WAKE_KEY), it runs
  * once more at the end, so items the run itself parked are not left for the next hour.
  */
@@ -195,16 +172,12 @@ export async function runSequence(
 	jobs: SyncJob[],
 	deps: SequenceDeps,
 	trigger: SequenceTrigger,
-	opts: { recordRun?: boolean; quiet?: boolean; wakeJob?: SyncJob } = {},
+	opts: { recordRun?: boolean; wakeJob?: SyncJob } = {},
 ): Promise<SequenceResult> {
 	const out: SequenceResult = { skipped: null, ran: [] };
-	const waited = !!runningCheck && isPress(trigger) && !pressWaiting;
-	if (waited) await waitForCheck(runningCheck!, deps);
 	if (inFlight) { out.skipped = 'busy'; return out; }
 	inFlight = true;
-	let checkEnded = () => {};
 	let stopBeating = () => {};
-	if (opts.quiet) runningCheck = { name: jobs[0]?.name ?? '', ended: new Promise((resolve) => { checkEnded = resolve; }) };
 	try {
 		const state = await loadSchedule(deps.store);
 		const scheduled = trigger === 'alarm' || trigger === 'startup' || trigger === 'idle';
@@ -217,16 +190,12 @@ export async function runSequence(
 		for (const job of jobs) {
 			try { if (await job.enabled()) active.push(job); } catch { /* treated as off */ }
 		}
-		if (active.length === 0) {
-			out.skipped = 'nothing-to-run';
-			if (waited) await clearRunning(deps.store);
-			return out;
-		}
+		if (active.length === 0) { out.skipped = 'nothing-to-run'; return out; }
 
 		// Before the flag: a flag counts only when it is younger than the run that beats.
 		if (deps.startBeating) stopBeating = await deps.startBeating();
 		const record = opts.recordRun ?? true;
-		const save = async () => { if (!opts.quiet) await saveSchedule(deps.store, state); };
+		const save = () => saveSchedule(deps.store, state);
 		state.running = true;
 		state.lastAttemptAt = deps.now();
 		if (record) state.lastRunAt = now;
@@ -269,14 +238,12 @@ export async function runSequence(
 		await save();
 		return out;
 	} catch (e) {
-		// Storage failed mid-run. The check wrote no flag, so it has none to release.
-		if (!opts.quiet) await clearRunning(deps.store);
+		// Storage failed mid-run.
+		await clearRunning(deps.store);
 		return out;
 	} finally {
 		stopBeating();
 		inFlight = false;
-		if (opts.quiet) runningCheck = null;
-		checkEnded();
 	}
 }
 
