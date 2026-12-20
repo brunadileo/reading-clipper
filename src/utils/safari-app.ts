@@ -4,6 +4,7 @@
 // token the app stored at sign-in. The token never reaches JavaScript. Tests and the other builds see false.
 import type { ReadingCaptureBody, ReadingSendResult } from './reading-sender';
 import { isTransientSend } from './sync-core';
+import type { AskServer } from './waiting-api';
 
 declare const SAFARI_APP: boolean;
 
@@ -52,3 +53,19 @@ export async function appConnected(send: NativeSend): Promise<boolean> {
 	if (typeof reply?.connected !== 'boolean') throw new Error('The Lazy Reader app did not answer');
 	return reply.connected;
 }
+
+// The calls about waiting saves the app makes for the extension, and what each is called in a message.
+const APP_CALLS: Partial<Record<Parameters<AskServer>[0], string>> = { listWaiting: 'waiting', provideText: 'provide' };
+
+/** The waiting list and the texts for it, asked of the server by the app. Never throws. */
+export const askThroughApp = (send: NativeSend): AskServer => async (name, body) => {
+	const type = APP_CALLS[name];
+	if (!type) return { ok: false, status: 400, error: `The Lazy Reader app has no ${name}` };
+	try {
+		const reply = await send({ type, body }) as { ok?: unknown; status?: number; data?: unknown; error?: string } | undefined | null;
+		if (typeof reply?.ok !== 'boolean') return { ok: false, error: 'The Lazy Reader app did not answer' };
+		return { ok: reply.ok, status: reply.status, json: reply.data, error: reply.error };
+	} catch (error) {
+		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+	}
+};

@@ -1132,6 +1132,15 @@
 	"openTheApp": {
 		"message": "Open the app"
 	},
+	"finishRowTitle": {
+		"message": "Finish waiting articles"
+	},
+	"finishRowHow": {
+		"message": "Opens each one in a tab behind this one, reads it and closes the tab."
+	},
+	"finishRowNeedsAccess": {
+		"message": "Waiting for your OK: in Safari's settings, under Extensions, allow Lazy Reader on every website."
+	},
 	"popupConnected": {
 		"message": "Connected"
 	},

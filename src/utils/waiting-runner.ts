@@ -41,13 +41,15 @@ const store = {
 const c = () => chrome as any;
 
 // --- primary method: worker fetch with the browser's own cookies ----------
-export async function fetchPage(url: string) {
+/** `withHtml` false: only what the answer says about the page, for a browser whose request carries no sign-in. */
+export async function fetchPage(url: string, withHtml = true) {
 	const res = await limitedFetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
 	const type = res.headers.get('content-type') || '';
 	const isPage = /html|xml/i.test(type);
 	const isFile = res.ok && ((!!type && !isPage) || /^\s*attachment/i.test(res.headers.get('content-disposition') || ''));
 	let html = '';
-	if (res.ok && isPage) {
+	if (!withHtml) void res.body?.cancel().catch(() => {});
+	else if (res.ok && isPage) {
 		html = await res.text();
 		if (html.length > MAX_HTML_BYTES) html = '';
 	}
@@ -86,7 +88,8 @@ function nextPageLoaded(tabId: number): Promise<void> {
 
 // The worker cannot message itself, so this is extractPageContent's job done
 // directly: make sure the content script is in the tab, then ask it.
-async function extractFromTab(tabId: number): Promise<any> {
+// `asMarkdown`: the page also gives its article as markdown.
+async function extractFromTab(tabId: number, asMarkdown: boolean): Promise<any> {
 	try {
 		await browser.tabs.sendMessage(tabId, { action: 'ping' });
 	} catch {
@@ -95,7 +98,7 @@ async function extractFromTab(tabId: number): Promise<any> {
 			try { await browser.tabs.sendMessage(tabId, { action: 'ping' }); break; } catch { await new Promise((r) => setTimeout(r, 50)); }
 		}
 	}
-	return browser.tabs.sendMessage(tabId, { action: 'getPageContent', scrollToLoad: true });
+	return browser.tabs.sendMessage(tabId, { action: 'getPageContent', scrollToLoad: true, ...(asMarkdown ? { asMarkdown } : {}) });
 }
 
 const session = () => c().storage?.session;
@@ -103,7 +106,7 @@ const session = () => c().storage?.session;
 type Tab = Awaited<ReturnType<typeof browser.tabs.get>>;
 
 /** A page opened to be read. Whatever happens, the reader calls close. */
-interface OpenPage {
+export interface OpenPage {
 	tabId: number;
 	loaded: () => Promise<void>;
 	// False once someone took the page over. What it shows then is theirs, and may be another page.
@@ -112,8 +115,8 @@ interface OpenPage {
 }
 
 // What is open right now, in session storage: a background that stopped mid-run closes it on its next start.
-const remember = async (key: string, id: number) => { try { await session()?.set({ [key]: id }); } catch { /* best effort */ } };
-const forget = async (key: string) => { try { await session()?.remove(key); } catch { /* best effort */ } };
+export const remember = async (key: string, id: number) => { try { await session()?.set({ [key]: id }); } catch { /* best effort */ } };
+export const forget = async (key: string) => { try { await session()?.remove(key); } catch { /* best effort */ } };
 
 async function closeWindow(windowId: number): Promise<void> {
 	await browser.windows.remove(windowId).catch(() => {});
@@ -338,17 +341,22 @@ async function reading<T>(page: OpenPage, read: () => Promise<T>): Promise<T> {
 
 async function openForExtraction(url: string, pressed: boolean): Promise<PageText | null> {
 	const opened = await openOutOfSight(url, pressed);
-	if (!opened) return null;
+	return opened && readArticle(opened, 'in the background');
+}
+
+/** The article of an opened page, which is closed afterwards. `markdown`: where its HTML is turned into text. */
+export function readArticle(opened: OpenPage, markdown: 'in the page' | 'in the background'): Promise<PageText | null> {
 	const { tabId } = opened;
+	const inPage = markdown === 'in the page';
 	return reading(opened, async () => {
 		await opened.loaded();
 		// The page may have redirected somewhere we must not read.
 		const tab = await browser.tabs.get(tabId);
 		if (!isSafeFetchUrl(tab.url || '')) return null;
 		await new Promise((r) => setTimeout(r, 1000));
-		const page = await withTimeout(extractFromTab(tabId), EXTRACT_CAP_MS, 'Page extraction');
+		const page = await withTimeout(extractFromTab(tabId, inPage), EXTRACT_CAP_MS, 'Page extraction');
 		if (!page || !page.content) return null;
-		const text = await contentToMarkdown(page.content, tab.url || url);
+		const text = inPage ? String(page.markdown || '') : await contentToMarkdown(page.content, tab.url!);
 		return { text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
 	});
 }
@@ -395,13 +403,17 @@ async function readFeedInWindow(url: string, pressed: boolean): Promise<string |
 const API_CALLS = ['list', 'provideText', 'markUnreadable', 'provideFeedText'] as const;
 const WAITS = ['fetchPage', 'readTranscript', 'extractHtml', 'openForExtraction', 'readFeedInWindow', 'sleep'] as const;
 
-/** `stop` is aborted when the run has used up its time: what it waits for then fails. */
+/** The same tools, where everything a run waits for fails once `stop` is aborted. */
+export const stopWith = (deps: FinisherDeps, stop: AbortSignal): FinisherDeps =>
+	stoppable({ ...deps, api: stoppable(deps.api, API_CALLS, stop) }, WAITS, stop);
+
+/** `stop` is aborted when the run has used up its time. */
 export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<FinisherDeps> {
 	const settings = await loadReadingSettings();
-	const deps: FinisherDeps = {
+	return stopWith({
 		store,
 		stop,
-		api: stoppable(createWaitingApi(settings.captureUrl, settings.token, limitedFetchText), API_CALLS, stop),
+		api: createWaitingApi(settings.captureUrl, settings.token, limitedFetchText),
 		hasToken: async () => !!(await loadReadingSettings()).token,
 		// Optional all-sites grant (store build). A missing grant skips the run quietly.
 		hasAccess: async () => {
@@ -418,8 +430,7 @@ export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<Fin
 		syncGoing,
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
-	};
-	return stoppable(deps, WAITS, stop);
+	}, stop);
 }
 
 // One run at a time finishes saves. The 5 minute check runs beside a sync, whose own finish
@@ -430,13 +441,13 @@ let inFlight: ReturnType<typeof runFinisher> | null = null;
 export async function finishFree(): Promise<void> {
 	while (inFlight) await inFlight.catch(() => {});
 }
-export async function runFinish(trigger: FinishTrigger, stop: AbortSignal) {
+export async function runFinish(trigger: FinishTrigger, stop: AbortSignal, tools = makeDeps) {
 	while (inFlight && trigger !== 'poll') await inFlight.catch(() => {});
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
 	inFlight = (async () => {
 		try {
 			if (inFirefox()) await closeLeftovers(false);
-			return await runFinisher(await makeDeps(trigger === 'now', stop), trigger);
+			return await runFinisher(await tools(trigger === 'now', stop), trigger);
 		} finally {
 			await closeRunTab();
 			await releaseHtmlReader();

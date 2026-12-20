@@ -12,6 +12,7 @@ import { IS_SAFARI_APP, captureThroughApp } from './utils/safari-app';
 import { initSyncRunner } from './utils/sync-runner';
 import { initWaitingRunner } from './utils/waiting-runner';
 import { initClipperPush } from './utils/clipper-push-runner';
+import { initSafariFinisher } from './utils/safari-finisher';
 import { captureWithToken } from './utils/reading-sender';
 import { acceptConnect } from './utils/reading-token';
 import {
@@ -1396,11 +1397,13 @@ browser.storage.onChanged.addListener((changes, area) => {
 });
 
 // READ-37/39: Substack and Instagram sync (off until the user turns each on in Settings).
-// Not in the Safari build, which saves the open page only (READ-383).
+// Not in the Safari build, which has no syncs. On the Mac it finishes waiting saves in its own way.
 if (!IS_SAFARI_APP) {
 	initSyncRunner();
 	initWaitingRunner();
 	initClipperPush();
+} else {
+	initSafariFinisher();
 }
 
 // Initialize the extension

@@ -1,0 +1,8 @@
+// The two choices about finishing waiting saves in Safari on the Mac. The other browsers
+// read a page out of sight. Here a tab shows in the tab bar for each one, so both are careful.
+
+/** How many saves one automatic check reads at most, each in a tab of its own. A press on "Finish now" takes more. */
+export const SAFARI_TABS_PER_CHECK = 3;
+
+/** Whether the switch in the popup is on before anyone touched it. */
+export const SAFARI_STARTS_ON = false;

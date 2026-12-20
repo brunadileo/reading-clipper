@@ -26,6 +26,15 @@ describe('can this build finish waiting saves', () => {
 	it('no in a browser that took the Chrome package without having the offscreen API', () => {
 		expect(run({ permissions: ['offscreen'], background: serviceWorker })).toBe(false);
 	});
+	it('in Safari it takes a timer, which only the manifest for the Mac has', async () => {
+		vi.stubGlobal('SAFARI_APP', true);
+		vi.resetModules();
+		const safari = await import('./finish-support');
+		expect(safari.canFinishArticles({ permissions: ['alarms'], background: serviceWorker })).toBe(true);
+		expect(safari.canFinishArticles({ permissions: ['nativeMessaging'], background: serviceWorker })).toBe(false);
+		vi.stubGlobal('chrome', { runtime: { getManifest: () => ({ permissions: ['alarms'], background: serviceWorker }) } });
+		expect(safari.finishSupported()).toBe(true);
+	});
 	it('no outside an extension', () => {
 		vi.stubGlobal('chrome', undefined);
 		expect(finishSupported()).toBe(false);

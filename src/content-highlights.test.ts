@@ -84,3 +84,13 @@ describe('highlights from the page (READ-633)', () => {
 		expect(out[out.length - 1].quote).toBe('Big title here First paragraph of the post.');
 	});
 });
+
+describe('the article as markdown', () => {
+	it('comes only when it is asked for, made in the page', async () => {
+		const ask = (more: object) => new Promise<any>((resolve) => { for (const l of h.listeners) l({ action: 'getPageContent', ...more }, {}, resolve); });
+		expect((await ask({})).markdown).toBeUndefined();
+		const { content, markdown } = await ask({ asMarkdown: true });
+		expect(content).toContain('<p>First paragraph of the post.</p>');
+		expect(markdown).toContain('First paragraph of the post.\n\nSecond paragraph of the post.');
+	});
+});

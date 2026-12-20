@@ -145,6 +145,10 @@ export interface FinisherDeps {
 	// READ-414: the raw feed text from a minimized window, once the site's bot check has passed.
 	// Null when it never did, or the page could not be opened. Omitted: feeds are read by fetch only.
 	readFeedInWindow?: (url: string) => Promise<string | null>;
+	// The kinds of saves this browser can finish. Omitted: all of them.
+	codes?: readonly WaitingCode[];
+	// How many saves an automatic run takes at most. Omitted: AUTO_LIMIT.
+	autoLimit?: number;
 	// True while a sync is going. The 5 minute check runs beside it.
 	syncGoing?: () => boolean;
 	sleep: (ms: number) => Promise<void>;
@@ -172,8 +176,9 @@ class StopRun extends Error {
 const jitter = (deps: FinisherDeps, min: number, max: number) =>
 	min + Math.floor((deps.random ? deps.random() : Math.random()) * (max - min + 1));
 
-export function isEnabled(state: FinishState, hasToken: boolean): boolean {
-	return state.enabled ?? hasToken;
+/** `startsOn`: what the switch says before anyone touched it. */
+export function isEnabled(state: FinishState, hasToken: boolean, startsOn = true): boolean {
+	return state.enabled ?? (hasToken && startsOn);
 }
 
 /** Pure: should a run start now? */
@@ -361,7 +366,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	signOfLife();
 	await save();
 
-	const limit = trigger === 'now' ? NOW_LIMIT : AUTO_LIMIT;
+	const limit = trigger === 'now' ? NOW_LIMIT : deps.autoLimit ?? AUTO_LIMIT;
 	let problem = '';
 	try {
 		// The server names the oldest saves, a page at most, so saves that rest would take the places of newer ones.
@@ -370,8 +375,8 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		// YouTube refused, and by the check while a sync goes on, which may be reading YouTube itself.
 		const refusedLately = state.transcriptsOffAt !== null && deps.now() - state.transcriptsOffAt < TRANSCRIPT_PAUSE_MS;
 		const noVideos = trigger !== 'now' && (refusedLately || (poll && !!deps.syncGoing?.()));
-		const codes = (poll ? POLL_CODES : ALL_CODES).filter((c) => !noVideos || c !== 'needs_transcript');
-		const listed = await deps.api.list({ ...(poll || noVideos ? { codes } : {}), ...(trigger === 'now' ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
+		const codes = (poll ? POLL_CODES : ALL_CODES).filter((c) => (!noVideos || c !== 'needs_transcript') && (deps.codes?.includes(c) ?? true));
+		const listed = await deps.api.list({ ...(poll || noVideos || deps.codes ? { codes } : {}), ...(trigger === 'now' ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
 		guard(listed);
 		if (!listed.ok) throw new StopRun('error', listed.error || 'Could not read the waiting list');
 		const keep = stillKnown(listed.items, skip, state.triedAt, deps.now(), !noVideos);
