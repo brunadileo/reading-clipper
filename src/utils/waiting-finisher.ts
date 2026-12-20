@@ -44,10 +44,12 @@ export interface FinishState {
 	// The last sign of life of every run but the 5 minute check. The gap between
 	// automatic runs is counted from here.
 	lastAttemptAt: number | null;
-	// The same for the 5 minute check, kept apart. In lastAttemptAt it would always be
-	// less than 10 minutes old, so the scheduled run would be refused every time, and
-	// followed feeds, which only that run asks for, would never be read again.
-	lastPollAt: number | null;
+	// The lock of the 5 minute check: its last sign of life, null when none runs. Kept
+	// apart from running and lastAttemptAt for two reasons. A time that is never 10
+	// minutes old would refuse every scheduled run, and followed feeds, which only that
+	// run asks for, would never be read again. And Settings tells about those runs: a
+	// check that found nothing must not replace the result of one that did something.
+	checkAliveAt: number | null;
 	// When a run last gave up on YouTube transcripts because YouTube refused them or did not answer.
 	transcriptsOffAt: number | null;
 	lastRunAt: number | null;
@@ -70,7 +72,7 @@ export const emptyFinishState = (): FinishState => ({
 	enabled: null,
 	running: false,
 	lastAttemptAt: null,
-	lastPollAt: null,
+	checkAliveAt: null,
 	transcriptsOffAt: null,
 	lastRunAt: null,
 	lastResult: null,
@@ -150,18 +152,18 @@ export function isEnabled(state: FinishState, hasToken: boolean): boolean {
 	return state.enabled ?? hasToken;
 }
 
-/** Pure: a run holds the stored lock. A run that died leaves the flag behind, so it counts only while fresh. */
-export function isFinishing(s: FinishState, now: number): boolean {
-	const lastSign = Math.max(s.lastAttemptAt ?? -Infinity, s.lastPollAt ?? -Infinity);
-	return s.running && now - lastSign < STALE_LOCK_MS;
-}
+// A run that died leaves its lock behind, so a lock counts only while it is fresh.
+const isFresh = (at: number | null, now: number): boolean => at !== null && now - at < STALE_LOCK_MS;
+
+/** Pure: a run that Settings tells about is going (every run but the 5 minute check). */
+const isFinishing = (s: FinishState, now: number): boolean => s.running && isFresh(s.lastAttemptAt, now);
 
 /** Pure: should a run start now? */
 export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: boolean, now: number, hasAccess = true): FinishResult['skipped'] {
 	if (!hasToken) return 'no-token';
 	if (!hasAccess) return 'no-access';
 	if (trigger !== 'now' && !isEnabled(state, hasToken)) return 'disabled';
-	if (isFinishing(state, now)) return 'busy';
+	if (isFinishing(state, now) || isFresh(state.checkAliveAt, now)) return 'busy';
 	// A push wake or its rerun has no gap: the 20 s collect pause and the hourly per-item rule hold it back.
 	// The 5 minute check has none either: its own timer spaces it, and the per-item rule holds.
 	if (trigger !== 'now' && trigger !== 'wake-rerun' && trigger !== 'push' && trigger !== 'poll') {
@@ -307,7 +309,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 
 	const poll = trigger === 'poll';
 	const signOfLife = () => {
-		if (poll) state.lastPollAt = deps.now();
+		if (poll) state.checkAliveAt = deps.now();
 		else state.lastAttemptAt = deps.now();
 	};
 	// The switch may be flipped in Settings while a run holds its copy of the state: the stored one wins.
@@ -316,13 +318,13 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		await saveFinishState(deps.store, state);
 	};
 
-	state.running = true;
+	if (!poll) state.running = true;
 	signOfLife();
 	await save();
 
 	const limit = trigger === 'now' ? NOW_LIMIT : AUTO_LIMIT;
 	try {
-		const listed = await (poll ? deps.api.list(POLL_CODES) : deps.api.list());
+		const listed = await deps.api.list({ ...(poll ? { codes: POLL_CODES } : {}), ...(trigger === 'now' ? { manual: true } : {}) });
 		guard(listed);
 		if (!listed.ok) throw new StopRun('error', listed.error || 'Could not read the waiting list');
 		state.attempts = pruneAttempts(state.attempts, listed.items);
@@ -330,7 +332,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		state.triedAt = poll
 			? pruneTriesAfterPoll(state.triedAt ?? {}, listed.items, deps.now())
 			: pruneAttempts(state.triedAt ?? {}, listed.items);
-		state.waitingCount = listed.items.length;
+		if (!poll) state.waitingCount = listed.items.length;
 		await save();
 
 		const settle = async (id: string, r: ProvideResult): Promise<void> => {
@@ -456,11 +458,16 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 			await settle(item.id, await deps.api.provideText(item.id, fitReadingText(text), title, undefined, pageHtml || undefined));
 			await save();
 		}
-		state.lastError = null;
+		if (!poll) state.lastError = null;
 	} catch (e) {
 		const stop = e instanceof StopRun ? e : new StopRun('error', e instanceof Error ? e.message : String(e));
 		result.stopped = stop.reason;
-		state.lastError = stop.message;
+		if (!poll) state.lastError = stop.message;
+	}
+	if (poll) {
+		state.checkAliveAt = null;
+		await save();
+		return result;
 	}
 	state.running = false;
 	state.lastRunAt = deps.now();

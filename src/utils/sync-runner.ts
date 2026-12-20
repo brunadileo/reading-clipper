@@ -39,6 +39,8 @@ export const IDLE_INTERVAL_SECONDS = 15 * 60;
 // next sync, and it keeps running under "Only when I press Sync now".
 export const POLL_ALARM = 'waiting-saves-check';
 export const POLL_MINUTES = 5;
+// A sync that came due while another run held the lock tries again this much later.
+const BUSY_RETRY_MINUTES = 1;
 
 const store = {
 	async get(key: string) {
@@ -271,6 +273,8 @@ export async function scheduleAlarm(force: boolean, fullInterval = false): Promi
 export async function runAll(trigger: SequenceTrigger) {
 	const result = await runSequence(buildJobs(trigger === 'now'), sequenceDeps, trigger, { wakeJob: wakeJob() });
 	if (result.skipped !== 'busy') await scheduleAlarm(true, result.skipped === 'nothing-to-run');
+	// The alarm fires once and is used up now. Without a new one, a sync that came due during another run is lost.
+	else if (trigger === 'alarm') alarms()?.create(SYNC_ALARM, { delayInMinutes: BUSY_RETRY_MINUTES });
 	return result;
 }
 
@@ -286,13 +290,10 @@ async function ensurePollAlarm(): Promise<void> {
  * always asks, also when nothing waited last time: the answer is the only way to
  * learn that something does. The finisher's own switch turns it off.
  */
-export async function runPoll() {
+export function runPoll() {
 	const job = buildJobs(false).find((j) => j.id === 'finish')!;
 	job.run = async () => finishLine(await runFinish('poll'));
-	const result = await runSequence([job], sequenceDeps, 'poll', { recordRun: false, quiet: true, wakeJob: wakeJob() });
-	// A sync that came due during the check was refused, and its one-time alarm is used up: put it back.
-	if (result.skipped !== 'busy') await scheduleAlarm(false);
-	return result;
+	return runSequence([job], sequenceDeps, 'poll', { recordRun: false, quiet: true, wakeJob: wakeJob() });
 }
 
 /** Pure: the syncRun message the row Sync buttons send. All four services are accepted. */
@@ -357,7 +358,8 @@ export function initSyncRunner(): void {
 	void closeLeftoverMediumWindow();
 	void scheduleAlarm(false);
 	void ensurePollAlarm();
-	// The promise goes back to the browser: Firefox keeps its background page until it settles. Chrome ignores it.
+	// Every listener below gives its promise back to the browser: Firefox keeps the background
+	// page until it settles, where it could otherwise stop it mid-run. Chrome ignores it.
 	api?.onAlarm.addListener((alarm: { name: string }) => {
 		if (alarm.name === SYNC_ALARM) return runAll('alarm');
 		if (alarm.name === POLL_ALARM) return runPoll();
@@ -367,12 +369,8 @@ export function initSyncRunner(): void {
 	// trigger unless a full interval has passed since the last run started.
 	const idle = typeof chrome !== 'undefined' ? (chrome as any).idle : undefined;
 	idle?.setDetectionInterval?.(IDLE_INTERVAL_SECONDS);
-	idle?.onStateChanged?.addListener((state: string) => {
-		if (state === 'active') void runAll('idle');
-	});
-	browser.runtime.onStartup?.addListener(() => {
-		void scheduleAlarm(false).then(() => runAll('startup'));
-	});
+	idle?.onStateChanged?.addListener((state: string) => (state === 'active' ? runAll('idle') : undefined));
+	browser.runtime.onStartup?.addListener(() => scheduleAlarm(false).then(() => runAll('startup')) as Promise<any>);
 	browser.runtime.onInstalled.addListener(() => {
 		// force: loadSchedule may just have moved Twice a day to Every hour (READ-247), so the old 12 h alarm must go.
 		void scheduleAlarm(true);

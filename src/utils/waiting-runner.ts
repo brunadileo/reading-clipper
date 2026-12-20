@@ -88,16 +88,29 @@ async function closeLeftoverWindow(): Promise<void> {
 	} catch { /* nothing to close */ }
 }
 
+/**
+ * Opens the page in a window that is minimized as soon as it can be. Firefox cannot open
+ * a window behind the one in use (it ignores focused: false), so there it is created
+ * minimized. Firefox still draws it first: it shows for about half a second, in front
+ * when Firefox is the app in use. Elsewhere it opens unfocused and is then minimized.
+ */
+async function openOutOfSight(url: string): Promise<{ windowId: number; tabId: number | undefined } | null> {
+	const firefox = browser.runtime.getURL('').startsWith('moz-extension:');
+	const win = await browser.windows.create(firefox ? { url, state: 'minimized' } : { url, focused: false, state: 'normal' });
+	if (win.id === undefined) return null;
+	return { windowId: win.id, tabId: win.tabs?.[0]?.id };
+}
+
 async function openForExtraction(url: string): Promise<PageText | null> {
 	let windowId: number | undefined;
 	try {
-		const win = await browser.windows.create({ url, focused: false, state: 'normal' });
-		windowId = win.id;
-		if (windowId === undefined) return null;
+		const opened = await openOutOfSight(url);
+		if (!opened) return null;
+		windowId = opened.windowId;
+		const { tabId } = opened;
 		try { await session()?.set({ [OPEN_WINDOW_KEY]: windowId }); } catch { /* best effort */ }
 		// Straight away, so it spends as little time on screen as possible.
 		await browser.windows.update(windowId, { state: 'minimized' });
-		const tabId = win.tabs?.[0]?.id;
 		if (tabId === undefined) return null;
 		await waitForComplete(tabId);
 		// The page may have redirected somewhere we must not read.
@@ -133,12 +146,12 @@ function snapshotTab(): FeedTabSnapshot {
 export async function readFeedInWindow(url: string): Promise<string | null> {
 	let windowId: number | undefined;
 	try {
-		const win = await browser.windows.create({ url, focused: false, state: 'normal' });
-		windowId = win.id;
-		if (windowId === undefined) return null;
+		const opened = await openOutOfSight(url);
+		if (!opened) return null;
+		windowId = opened.windowId;
+		const { tabId } = opened;
 		try { await session()?.set({ [OPEN_WINDOW_KEY]: windowId }); } catch { /* best effort */ }
 		await browser.windows.update(windowId, { state: 'minimized' });
-		const tabId = win.tabs?.[0]?.id;
 		if (tabId === undefined) return null;
 		const deadline = Date.now() + FEED_WINDOW_CAP_MS;
 		while (Date.now() < deadline) {

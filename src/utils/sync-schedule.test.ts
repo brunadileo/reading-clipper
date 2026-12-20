@@ -382,23 +382,69 @@ describe('a quiet run (the 5 minute check)', () => {
 		expect((await runSequence([job('finish', log)], h.deps, 'poll', { quiet: true })).skipped).toBeNull();
 		expect(log).toEqual(['start:finish', 'end:finish']);
 	});
-	it('holds the lock against a sync, and is refused while one runs', async () => {
+	/** A check that runs until `end` is called. */
+	function startCheck(h: ReturnType<typeof harness>, log: string[]) {
+		let end = () => {};
+		const held = new Promise<void>((resolve) => { end = resolve; });
+		const check = job('Finish waiting articles', log, { run: async () => { log.push('check'); await held; return 'ok'; } });
+		const done = runSequence([check], h.deps, 'poll', { quiet: true });
+		return { done, end };
+	}
+	const settled = () => new Promise((r) => setTimeout(r, 0));
+
+	for (const press of ['now', 'older', 'finish-now'] as const) {
+		it(`a press (${press}) during the check runs when it ends, and shows as a sync until then`, async () => {
+			const h = harness({ [SCHEDULE_KEY]: failedSync });
+			const log: string[] = [];
+			const check = startCheck(h, log);
+			await settled();
+			const pressed = runSequence([job('sync', log)], h.deps, press);
+			await settled();
+			expect(log).toEqual(['check']);
+			expect(describeScheduleStatus(h.store.data[SCHEDULE_KEY], h.now())).toBe('1 of 1: Finish waiting articles');
+			check.end();
+			expect((await pressed).ran).toEqual([{ id: 'sync', ok: true, message: 'ok' }]);
+			expect(log).toEqual(['check', 'start:sync', 'end:sync']);
+			expect(h.store.data[SCHEDULE_KEY]).toMatchObject({ running: false, step: null, lastSummary: 'sync: ok' });
+		});
+	}
+	it('a second press while one waits is told a sync is running', async () => {
+		const h = harness();
+		const log: string[] = [];
+		const check = startCheck(h, log);
+		await settled();
+		const first = runSequence([job('a', log)], h.deps, 'now');
+		expect((await runSequence([job('b', log)], h.deps, 'now')).skipped).toBe('busy');
+		check.end();
+		expect((await first).skipped).toBeNull();
+		expect(log).toEqual(['check', 'start:a', 'end:a']);
+	});
+	it('a press that then has nothing to run leaves no sync showing', async () => {
+		const h = harness({ [SCHEDULE_KEY]: failedSync });
+		const log: string[] = [];
+		const check = startCheck(h, log);
+		await settled();
+		const pressed = runSequence([job('off', log, { enabled: async () => false })], h.deps, 'now');
+		await settled();
+		check.end();
+		expect((await pressed).skipped).toBe('nothing-to-run');
+		expect(h.store.data[SCHEDULE_KEY]).toMatchObject({ running: false, step: null, lastSummary: failedSync.lastSummary });
+	});
+	it('a timed sync during the check is refused, and so is the check during a sync', async () => {
 		const h = harness();
 		const log: string[] = [];
 		let during: string | null = null;
-		const outer = job('outer', log, { run: async () => {
-			during = (await runSequence([job('inner', log)], h.deps, 'now')).skipped;
-			return 'ok';
-		} });
-		await runSequence([outer], h.deps, 'poll', { quiet: true });
-		expect(during).toBe('busy');
+		const check = startCheck(h, log);
+		await settled();
+		expect((await runSequence([job('inner', log)], h.deps, 'alarm')).skipped).toBe('busy');
+		check.end();
+		await check.done;
 		const sync = job('sync', log, { run: async () => {
 			during = (await runSequence([job('inner', log)], h.deps, 'poll', { quiet: true })).skipped;
 			return 'ok';
 		} });
-		during = null;
 		await runSequence([sync], h.deps, 'now');
 		expect(during).toBe('busy');
-		expect(log).toEqual([]);
+		expect(log).toEqual(['check']);
 	});
 });

@@ -6,7 +6,7 @@ import { createWaitingApi, endpointUrl, parseWaitingItems } from './waiting-api'
 import { FEED_MAX_BYTES, feedTextFits, isCheckPageTitle, pickFeedText } from './feed-read';
 import type { WaitingApi, WaitingItem, ProvideResult } from './waiting-api';
 import {
-	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
+	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
 	type FinisherDeps,
 } from './waiting-finisher';
 import { PREVIEW_NOTE } from './substack-sync';
@@ -44,12 +44,14 @@ function setup(opts: {
 	const fetched: string[] = [];
 	const opened: string[] = [];
 	const listed: Array<readonly string[] | undefined> = [];
+	const pressed: boolean[] = [];
 	const provided: Array<{ id: string; text?: string; title?: string; publisher?: string; html?: string; outcome?: string }> = [];
 	let t = 10_000_000;
 	const api: WaitingApi = {
 		// Like the server: only the codes that were asked for, all of them when none were named.
-		list: async (codes) => {
+		list: async ({ codes, manual } = {}) => {
 			listed.push(codes);
+			pressed.push(!!manual);
 			return { ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: (opts.items ?? []).filter((i) => !codes || codes.includes(i.code)) };
 		},
 		provideText: async (id, text, title, publisher, html) => { provided.push({ id, text, title: title || undefined, ...(publisher ? { publisher } : {}), ...(html ? { html } : {}) }); return opts.provide?.(id, text) ?? { ok: true, status: 200 }; },
@@ -90,7 +92,7 @@ function setup(opts: {
 		now: () => (t += 1000),
 		random: () => 0,
 	};
-	return { deps, store, fetched, opened, listed, provided, transcriptCalls, feedSent, feedWindowCalls, advance: (ms: number) => { t += ms; } };
+	return { deps, store, fetched, opened, listed, pressed, provided, transcriptCalls, feedSent, feedWindowCalls, advance: (ms: number) => { t += ms; } };
 }
 
 describe('waiting-api', () => {
@@ -1016,9 +1018,9 @@ describe('the 5 minute check', () => {
 	});
 	it('holds the lock: other runs are busy while it is fresh, and free after 15 minutes', () => {
 		const now = 1_000_000_000;
-		const held = { ...emptyFinishState(), running: true, lastAttemptAt: now - 3 * 60 * MIN, lastPollAt: now - MIN };
+		const held = { ...emptyFinishState(), checkAliveAt: now - MIN };
 		expect(shouldRun('now', held, true, now)).toBe('busy');
-		expect(shouldRun('now', { ...held, lastPollAt: now - 16 * MIN }, true, now)).toBeNull();
+		expect(shouldRun('now', { ...held, checkAliveAt: now - 16 * MIN }, true, now)).toBeNull();
 	});
 	it('leaves videos alone for an hour after YouTube refused, while articles still go', async () => {
 		let blocked = true;
@@ -1034,6 +1036,23 @@ describe('the 5 minute check', () => {
 		await runFinisher(t.deps, 'poll');
 		expect(t.provided.map((p) => p.id)).toContain('v2');
 	});
+	it('leaves the finish row of Settings as the last real run wrote it', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [item(1), feedItem], extract: () => full(), pages: () => ({ status: 200, html: '<rss></rss>' }) };
+		const t = setup(opts);
+		await runFinisher(t.deps, 'alarm');
+		const row = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt);
+		const before = row();
+		expect(before).toBe('2 waiting, last run just now (2 finished, 0 members only, 0 could not be opened)');
+		let during = '';
+		const list = t.deps.api.list;
+		t.deps.api.list = async (ask) => { during = row(); return list(ask); };
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(during).toBe(before);
+		opts.list = { ok: false, status: 401 };
+		expect((await runFinisher(t.deps, 'poll')).stopped).toBe('token');
+		expect(row()).toBe(before);
+	});
 	it('a switch flipped during the run stays flipped', async () => {
 		const t = setup({ items: [item(1)], extract: () => full() });
 		const fetchPage = t.deps.fetchPage;
@@ -1043,5 +1062,27 @@ describe('the 5 minute check', () => {
 		};
 		await runFinisher(t.deps, 'poll');
 		expect((await loadFinishState(t.store)).enabled).toBe(false);
+	});
+});
+
+describe('a press tells the server it is one', () => {
+	it('only a run from a button is sent as manual', async () => {
+		for (const trigger of ['alarm', 'startup', 'idle', 'push', 'wake-rerun', 'poll', 'now'] as const) {
+			const t = setup({ items: [] });
+			await runFinisher(t.deps, trigger);
+			expect([trigger, t.pressed]).toEqual([trigger, [trigger === 'now']]);
+		}
+	});
+	it('listWaiting carries manual: true for a press, and no such field otherwise', async () => {
+		const bodies: any[] = [];
+		const api = createWaitingApi('https://lazyreader.app/api/capture', 't', (async (_u: any, init: any) => {
+			bodies.push(JSON.parse(init.body));
+			return new Response('{"items":[]}');
+		}) as any);
+		await api.list({ manual: true });
+		await api.list({ codes: ['needs_text'] });
+		await api.list();
+		const all = ['needs_text', 'needs_transcript', 'needs_feed'];
+		expect(bodies).toEqual([{ codes: all, manual: true }, { codes: ['needs_text'] }, { codes: all }]);
 	});
 });

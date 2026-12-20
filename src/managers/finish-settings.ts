@@ -36,7 +36,7 @@ async function refresh(): Promise<void> {
 		toggle.closest('.checkbox-container')?.classList.toggle('is-enabled', on);
 	}
 	setText(status, describeFinishStatus(state, hasToken, Date.now(), access));
-	setText(document.getElementById('finish-instant'), describePushStatus(await loadPushState(store)));
+	setText(document.getElementById('finish-instant'), describePushStatus(await loadPushState(store), on));
 	const list = document.getElementById('finish-open-list');
 	if (list) list.hidden = !on;
 }

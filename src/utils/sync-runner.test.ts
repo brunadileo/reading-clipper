@@ -9,7 +9,7 @@ vi.mock('./sync-schedule', async (orig) => ({
 	...(await orig<typeof import('./sync-schedule')>()),
 	runSequence: vi.fn(async (jobs: any[], _deps: unknown, trigger: string, opts: any) => {
 		seq.push({ jobs, trigger, opts });
-		return { skipped: null, ran: [] };
+		return { skipped: answer, ran: [] };
 	}),
 }));
 vi.mock('./substack-sync', () => ({ runSubstackSync: vi.fn(async (_d: unknown, kind: string) => { calls.push(`substack:${kind}`); return { sent: 1, failed: 0, stopped: null }; }) }));
@@ -42,6 +42,7 @@ vi.mock('./medium-runner', () => ({
 const listeners: Array<(req: unknown, sender: unknown, send: (r?: any) => void) => unknown> = [];
 let ownPage = true;
 let finishes = true;
+let answer: string | null = null;
 vi.mock('./browser-polyfill', () => ({
 	default: {
 		storage: { local: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } },
@@ -163,7 +164,7 @@ describe('the 5 minute check', () => {
 		return { held, created, fire: (name: string) => onAlarm({ name }) };
 	}
 	const settled = () => new Promise((r) => setTimeout(r, 0));
-	afterEach(() => { vi.unstubAllGlobals(); finishes = true; });
+	afterEach(() => { vi.unstubAllGlobals(); finishes = true; answer = null; });
 
 	it('gets its own alarm every 5 minutes, beside the sync alarm', async () => {
 		const a = fakeAlarms();
@@ -196,12 +197,14 @@ describe('the 5 minute check', () => {
 		await seq[0].jobs[0].run();
 		expect(calls).toEqual(['finish:poll']);
 	});
-	it('puts the sync alarm back when that one fired, and was refused, during the check', async () => {
-		const a = fakeAlarms([POLL_ALARM]);
+	it('a sync that comes due during another run tries again a minute later', async () => {
+		const a = fakeAlarms([POLL_ALARM, SYNC_ALARM]);
 		initSyncRunner();
 		await settled();
+		// The browser drops a one-time alarm when it fires.
 		a.held.delete(SYNC_ALARM);
-		await a.fire(POLL_ALARM);
-		expect(a.held.has(SYNC_ALARM)).toBe(true);
+		answer = 'busy';
+		await a.fire(SYNC_ALARM);
+		expect(a.held.get(SYNC_ALARM)).toEqual({ delayInMinutes: 1 });
 	});
 });

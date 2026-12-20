@@ -3,7 +3,7 @@
 	"version": "1.18.0",
 	"description": "Save the page you're on to Lazy Reader with one click, full article text included.",
 	"bin": {
-		"lazyreader-clipper": "dist/cli.cjs"
+		"lazyreader-clipper": "./dist/cli.cjs"
 	},
 	"files": [
 		"dist"
@@ -20,7 +20,7 @@
 		"dev:safari": "webpack --watch --env BROWSER=safari --mode development",
 		"build:chrome": "webpack --env BROWSER=chrome --mode production",
 		"build:store": "webpack --env BROWSER=chrome --env STORE=1 --mode production",
-		"check:store": "npm run build:chrome && npm run build:store && node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-chrome.zip && node scripts/check-store-bundle.mjs dist --expect-present && npm run build:firefox && npm run build:firefox:store && node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-firefox.zip && node scripts/check-store-bundle.mjs dist_firefox --expect-present && node scripts/check-background-bundle.mjs dist dist_store dist_firefox dist_firefox_store",
+		"check:store": "npm run build:chrome && npm run build:store && node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-chrome.zip && node scripts/check-store-bundle.mjs dist --expect-present && npm run build:firefox && npm run build:firefox:store && node scripts/check-store-bundle.mjs builds/lazyreader-clipper-$npm_package_version-firefox.zip && node scripts/check-store-bundle.mjs dist_firefox --expect-present && npm run build:safari && node scripts/check-background-bundle.mjs dist dist_store dist_safari dist_firefox dist_firefox_store",
 		"build:firefox": "webpack --env BROWSER=firefox --mode production",
 		"build:firefox:store": "webpack --env BROWSER=firefox --env STORE=1 --mode production",
 		"build:safari": "webpack --env BROWSER=safari --mode production",
@@ -74,10 +74,5 @@
 		"linkedom": "^0.18.0",
 		"lucide": "^0.359.0",
 		"lz-string": "^1.5.0"
-	},
-	"main": "webpack.config.js",
-	"keywords": [],
-	"author": "",
-	"license": "ISC",
-	"type": "commonjs"
+	}
 }
