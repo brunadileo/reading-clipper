@@ -174,4 +174,17 @@ describe('reading a page in a hidden tab', () => {
 		expect(await asked('chrome')).toEqual({ wanted: { origins }, note: false });
 		expect(await asked('store')).toEqual({ wanted: { origins }, note: false });
 	});
+	it('tells how to answer the notice in Zen, and only there', async () => {
+		const runtime = (await import('../utils/browser-polyfill')).default.runtime as any;
+		const shown = async (build: keyof typeof BUILDS, own: object) => {
+			runtime.getBrowserInfo = async () => ({ name: 'Firefox', ...own });
+			await open(build);
+			await new Promise((r) => setTimeout(r, 0));
+			return !document.getElementById('finish-zen-note')!.hidden;
+		};
+		expect(await shown('firefoxStore', { zen: { version: '1' } })).toBe(true);
+		expect(await shown('firefoxStore', {})).toBe(false);
+		expect(await shown('store', { zen: { version: '1' } })).toBe(false);
+		delete runtime.getBrowserInfo;
+	});
 });

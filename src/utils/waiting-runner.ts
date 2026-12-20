@@ -48,16 +48,24 @@ export async function fetchPage(url: string) {
 }
 
 // --- fallback B: minimized window, graveyard order (plan choice 13) -------
-// Firefox opens a tab as a blank page and calls that one complete before the real page starts to load.
-const stillBlank = (tab: { url?: string }) => tab.url === 'about:blank';
+const BLANK = 'about:blank';
+const inFirefox = () => browser.runtime.getURL('').startsWith('moz-extension:');
+// Firefox opens a tab as a blank page and calls that one complete before the real page
+// starts to load. It gives no address for it: the clipper may only see those of websites.
+const stillBlank = (tab: { url?: string }) => inFirefox() && (!tab.url || tab.url === BLANK);
 
 export async function waitForComplete(tabId: number): Promise<void> {
 	const tab = await browser.tabs.get(tabId);
 	if (tab.status === 'complete' && !stillBlank(tab)) return;
-	await new Promise<void>((resolve) => {
+	await nextPageLoaded(tabId);
+}
+
+/** Resolves when a page in the tab has loaded, or after 15 seconds. */
+function nextPageLoaded(tabId: number): Promise<void> {
+	return new Promise<void>((resolve) => {
 		const done = () => { browser.tabs.onUpdated.removeListener(onUpdated); clearTimeout(timer); resolve(); };
-		const onUpdated = (id: number, info: { status?: string }, updated?: { url?: string }) => {
-			if (id === tabId && info.status === 'complete' && !stillBlank(updated ?? {})) done();
+		const onUpdated = (id: number, info: { status?: string }, updated: { url?: string }) => {
+			if (id === tabId && info.status === 'complete' && !stillBlank(updated)) done();
 		};
 		const timer = setTimeout(done, TAB_LOAD_CAP_MS);
 		browser.tabs.onUpdated.addListener(onUpdated);
@@ -80,9 +88,10 @@ async function extractFromTab(tabId: number): Promise<any> {
 
 const session = () => c().storage?.session;
 
-/** A page opened to be read. Whatever happens, the reader closes it. */
+/** A page opened to be read. Whatever happens, the reader calls close. */
 interface OpenPage {
 	tabId: number;
+	loaded: () => Promise<void>;
 	close: () => Promise<void>;
 }
 
@@ -111,24 +120,69 @@ async function closeLeftovers(): Promise<void> {
 }
 
 /**
- * Firefox only, where tabs.hide exists once the permission is held: the page in a tab
- * that is taken out of the tab bar at once. A window is no way to go unnoticed there:
- * Firefox opens it in front, even a minimized one, and it takes the keyboard for a moment.
+ * Firefox only, where tabs.hide exists once the permission is held: a blank tab that is
+ * taken out of the tab bar at once. A window is no way to go unnoticed there: Firefox
+ * opens it in front, even a minimized one, and it takes the keyboard for a moment.
  * Null when the browser would not hide the tab.
  */
-async function openHiddenTab(url: string): Promise<OpenPage | null> {
+async function newHiddenTab(): Promise<number | null> {
 	if (typeof browser.tabs.hide !== 'function') return null;
 	let tabId: number | undefined;
 	try {
-		tabId = (await browser.tabs.create({ url, active: false, muted: true })).id;
+		tabId = (await browser.tabs.create({ url: BLANK, active: false, muted: true })).id;
 		if (tabId === undefined) return null;
-		const id = tabId;
-		const hidden = await browser.tabs.hide(id);
-		await remember(OPEN_TAB_KEY, id);
-		if (hidden.includes(id)) return { tabId: id, close: () => closeTab(id) };
+		await remember(OPEN_TAB_KEY, tabId);
+		if ((await browser.tabs.hide(tabId)).includes(tabId)) return tabId;
 	} catch { /* no window to put a tab in, or the permission was taken back */ }
 	if (tabId !== undefined) await closeTab(tabId);
 	return null;
+}
+
+// One hidden tab serves every page of a run: Zen shows a notice each time a tab is hidden,
+// and what is being typed at that moment is lost.
+let runTab: number | null = null;
+
+/** Closes the run's hidden tab, if it had one. Every run ends with this. */
+export async function closeRunTab(): Promise<void> {
+	if (runTab === null) return;
+	const tabId = runTab;
+	runTab = null;
+	await closeTab(tabId);
+}
+
+// loadReplace keeps the pages out of the tab's own history, so "reopen closed tab" has nothing to bring back.
+const show = (tabId: number, url: string) => browser.tabs.update(tabId, { url, loadReplace: true });
+
+/** Whether the tab is still hidden and back on its blank page. Waits a second for a slow one. */
+async function readyForNextPage(tabId: number): Promise<boolean> {
+	try {
+		for (let i = 0; i < 10; i++) {
+			const tab = await browser.tabs.get(tabId);
+			if (!tab.hidden) return false;
+			if (stillBlank(tab) && tab.status === 'complete') return true;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	} catch { /* someone closed it */ }
+	return false;
+}
+
+/** The page in the run's hidden tab. Null when there is none to be had. */
+async function openHiddenTab(url: string): Promise<OpenPage | null> {
+	if (runTab !== null && !(await readyForNextPage(runTab))) await closeRunTab();
+	runTab ??= await newHiddenTab();
+	if (runTab === null) return null;
+	const tabId = runTab;
+	// Listening starts before the page does. Asking afterwards is no use: Firefox can call
+	// the tab complete while the page is still coming in.
+	const loading = nextPageLoaded(tabId);
+	try {
+		await show(tabId, url);
+	} catch {
+		await closeRunTab();
+		return null;
+	}
+	// Blank again after each page, so one article can never be read as the next one.
+	return { tabId, loaded: () => loading, close: async () => { await show(tabId, BLANK).catch(() => {}); } };
 }
 
 /**
@@ -136,8 +190,7 @@ async function openHiddenTab(url: string): Promise<OpenPage | null> {
  * there it is created minimized; elsewhere it opens unfocused and is then minimized.
  */
 async function openMinimizedWindow(url: string): Promise<OpenPage | null> {
-	const firefox = browser.runtime.getURL('').startsWith('moz-extension:');
-	const win = await browser.windows.create(firefox ? { url, state: 'minimized' } : { url, focused: false, state: 'normal' });
+	const win = await browser.windows.create(inFirefox() ? { url, state: 'minimized' } : { url, focused: false, state: 'normal' });
 	const windowId = win.id;
 	if (windowId === undefined) return null;
 	try {
@@ -145,7 +198,7 @@ async function openMinimizedWindow(url: string): Promise<OpenPage | null> {
 		// Straight away, so it spends as little time on screen as possible.
 		await browser.windows.update(windowId, { state: 'minimized' });
 		const tabId = win.tabs?.[0]?.id;
-		if (tabId !== undefined) return { tabId, close: () => closeWindow(windowId) };
+		if (tabId !== undefined) return { tabId, loaded: () => waitForComplete(tabId), close: () => closeWindow(windowId) };
 	} catch (e) {
 		await closeWindow(windowId);
 		throw e;
@@ -161,7 +214,7 @@ async function openForExtraction(url: string): Promise<PageText | null> {
 	if (!opened) return null;
 	const { tabId } = opened;
 	try {
-		await waitForComplete(tabId);
+		await opened.loaded();
 		// The page may have redirected somewhere we must not read.
 		const tab = await browser.tabs.get(tabId);
 		if (!isSafeFetchUrl(tab.url || '')) return null;
@@ -197,6 +250,7 @@ export async function readFeedInWindow(url: string): Promise<string | null> {
 	if (!opened) return null;
 	const { tabId } = opened;
 	try {
+		if (inFirefox()) await opened.loaded();
 		const deadline = Date.now() + FEED_WINDOW_CAP_MS;
 		while (Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 1000));
@@ -246,6 +300,7 @@ export async function runFinish(trigger: FinishTrigger) {
 		try {
 			return await runFinisher(await makeDeps(), trigger);
 		} finally {
+			await closeRunTab();
 			await releaseHtmlReader();
 		}
 	})();

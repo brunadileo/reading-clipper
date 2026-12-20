@@ -41,6 +41,17 @@ async function refresh(): Promise<void> {
 	if (list) list.hidden = !on;
 }
 
+/**
+ * The browser's notice about hidden tabs hangs on the extensions button. Zen does not show
+ * that button by default, so there the notice closes at once and comes back every time.
+ */
+async function showZenNote(): Promise<void> {
+	const note = document.getElementById('finish-zen-note');
+	// Zen calls itself Firefox there, and adds a field of its own.
+	const info = await browser.runtime.getBrowserInfo?.().catch(() => null);
+	if (note) note.hidden = !(info && 'zen' in info);
+}
+
 export function initializeFinishSettings(): void {
 	const toggle = document.getElementById('finish-toggle') as HTMLInputElement | null;
 	if (!toggle) return;
@@ -51,7 +62,9 @@ export function initializeFinishSettings(): void {
 	const manifest = browser.runtime.getManifest() as { permissions?: string[]; optional_permissions?: string[] };
 	const asksToHideTabs = !!manifest.optional_permissions?.includes(HIDE_TABS);
 	const note = document.getElementById('finish-hidden-tab-note');
-	if (note) note.hidden = !asksToHideTabs && !manifest.permissions?.includes(HIDE_TABS);
+	const hidesTabs = asksToHideTabs || !!manifest.permissions?.includes(HIDE_TABS);
+	if (note) note.hidden = !hidesTabs;
+	if (hidesTabs) void showZenNote();
 	// One question for both: which sites, and hiding the tab a page is read in.
 	const wanted = { origins: FINISH_ORIGINS, ...(asksToHideTabs ? { permissions: [HIDE_TABS] } : {}) };
 	// permissions.request has to run inside the click, before any await.
