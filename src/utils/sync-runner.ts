@@ -25,9 +25,12 @@ import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported } from './finish-support';
 import { ownPageSender, runFinish, trustedSender } from './waiting-runner';
 import { IS_STORE_BUILD } from './store-build';
+import { stoppable } from './job-limit';
+import { limitedFetchText } from './limited-fetch';
+import { startBeating } from './run-alive';
 import { isEnabled, loadFinishState } from './waiting-finisher';
 import {
-	JOB_ORDER, intervalMinutes, isFrequency, loadSchedule, manualOnly, nextDueAt, runSequence, saveSchedule,
+	JOB_ORDER, intervalMinutes, isFrequency, isRunning, loadBeat, loadSchedule, manualOnly, nextDueAt, runSequence, saveSchedule,
 	type SequenceTrigger, type SyncJob,
 } from './sync-schedule';
 
@@ -52,10 +55,18 @@ const store = {
 	},
 };
 
-function makeDeps(service: SyncService): SyncDeps {
+// What a sync can wait for. Once it is stopped, these fail, and it ends like a sync without network.
+// The requests from inside a page are asked for by name, since the store build has none of them.
+const waits = () => ['fetchFn', 'sleep', 'send', 'isAdmin', ...Object.keys(inPageDeps())] as Array<keyof SyncDeps>;
+
+function makeDeps(service: SyncService, stop: AbortSignal): SyncDeps {
+	return stoppable(plainDeps(service), waits(), stop);
+}
+
+function plainDeps(service: SyncService): SyncDeps {
 	return {
 		store,
-		fetchFn: (input, init) => fetch(input, init),
+		fetchFn: limitedFetchText,
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
 		send: async (post, text, html) => {
@@ -74,7 +85,7 @@ function makeDeps(service: SyncService): SyncDeps {
 				images: post.images,
 				resend: post.resend,
 			});
-			return postCapture(body, settings.captureUrl, settings.token);
+			return postCapture(body, settings.captureUrl, settings.token, limitedFetchText);
 		},
 		// The cookie reader and the in-page fetch (the store build has neither: in-page-deps.ts is swapped for a stub).
 		...inPageDeps(),
@@ -104,10 +115,10 @@ export function listLine(name: string, r: ListRunResult & { threadsMissed?: numb
 	return r.threadsMissed ? `${saved}, ${r.threadsMissed} without the rest of the thread` : saved;
 }
 
-async function runList(service: ListService, kind: ListRunKind): Promise<string> {
+async function runList(service: ListService, kind: ListRunKind, stop: AbortSignal): Promise<string> {
 	const def = LIST_SERVICES[service];
 	try {
-		return listLine(def.name, await def.run(makeDeps(service), kind));
+		return listLine(def.name, await def.run(makeDeps(service, stop), kind));
 	} finally {
 		// A background tab opened for a request sent from the site's own page (Threads).
 		await closeInPageTab().catch(() => {});
@@ -121,13 +132,13 @@ async function runList(service: ListService, kind: ListRunKind): Promise<string>
  * youtube.com. Without the optional `cookies` permission chrome.cookies is
  * absent and the paging call goes without the header.
  */
-function makeYoutubeDeps(): YoutubeDeps {
-	const base = makeDeps('youtube');
-	return {
+function makeYoutubeDeps(stop: AbortSignal): YoutubeDeps {
+	const base = makeDeps('youtube', stop);
+	return stoppable({
 		...base,
-		readTranscript: (videoId) => readYouTubeTranscript(base.fetchFn, videoId),
+		readTranscript: (videoId: string) => readYouTubeTranscript(base.fetchFn, videoId),
 		authHeader: () => buildAuthorization(cookiesApi(), Date.now()),
-	};
+	}, ['readTranscript', 'authHeader'], stop);
 }
 
 // READ-385: the store build runs Substack and the finisher only.
@@ -139,6 +150,7 @@ const sequenceDeps = {
 	store,
 	now: () => Date.now(),
 	sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+	startBeating,
 };
 
 const isOn = async (service: SyncService) => (await loadState(store, service)).enabled;
@@ -148,23 +160,24 @@ const finishLine = (r: Awaited<ReturnType<typeof runFinish>>) =>
 		? `skipped (${r.skipped})`
 		: `${r.finished} finished, ${r.membersOnly} members only, ${r.unreadable} could not be opened${r.transcriptsBlocked ? ', YouTube slowed transcripts down' : ''}${r.stopped ? `, stopped (${r.stopped})` : ''}`;
 
-async function runMedium(kind: 'manual' | 'older'): Promise<MediumRunResult> {
+async function runMedium(kind: 'manual' | 'older', stop: AbortSignal): Promise<MediumRunResult> {
 	try {
-		return await runMediumSync(makeMediumDeps(makeDeps('medium')), kind);
+		const deps = makeMediumDeps(makeDeps('medium', stop));
+		return await runMediumSync(stoppable(deps, ['fetchPage', 'extractHtml', 'openListAndCollect'], stop), kind);
 	} finally {
 		await releaseMediumOffscreen();
 	}
 }
 
 /** READ-345: deps whose isAdmin asks the server who the stored token belongs to. */
-function makeAdminDeps(service: SyncService): SyncDeps {
-	return {
-		...makeDeps(service),
+function makeAdminDeps(service: SyncService, stop: AbortSignal): SyncDeps {
+	return stoppable({
+		...plainDeps(service),
 		isAdmin: async () => {
 			const { token, captureUrl } = await loadReadingSettings();
-			return fetchIsAdmin(captureUrl, token);
+			return fetchIsAdmin(captureUrl, token, limitedFetchText);
 		},
-	};
+	}, waits(), stop);
 }
 
 const mediumLine = (r: MediumRunResult) =>
@@ -184,8 +197,8 @@ function buildJobs(manual: boolean): SyncJob[] {
 			id: 'substack',
 			name: 'Substack',
 			enabled: () => isOn('substack'),
-			run: async () => {
-				const r = await runSubstackSync(makeDeps('substack'), manual ? 'manual' : 'alarm');
+			run: async (stop) => {
+				const r = await runSubstackSync(makeDeps('substack', stop), manual ? 'manual' : 'alarm');
 				const st = await loadState(store, 'substack');
 				if (st.signedOut) return 'sign in to Substack in this browser';
 				if (r.stopped) return st.lastError ?? `stopped (${r.stopped})`;
@@ -196,10 +209,10 @@ function buildJobs(manual: boolean): SyncJob[] {
 			id: 'instagram',
 			name: 'Instagram',
 			enabled: () => isOn('instagram'),
-			run: async () => {
+			run: async (stop) => {
 				// Scheduled runs lean on the shared one-hour floor when the previous
 				// Instagram attempt was scheduled too (see instagram-sync.ts).
-				const r = await runInstagramSync(makeAdminDeps('instagram'), manual ? 'sync' : 'scheduled');
+				const r = await runInstagramSync(makeAdminDeps('instagram', stop), manual ? 'sync' : 'scheduled');
 				if (r.stopped) return r.message ?? `stopped (${r.stopped})`;
 				return `${r.sent} saved`;
 			},
@@ -209,20 +222,20 @@ function buildJobs(manual: boolean): SyncJob[] {
 			name: 'Medium',
 			// Button-only (READ-36 choice 4): Sync now and the row's own Sync, never the timer.
 			enabled: manualOnly(manual, () => isOn('medium')),
-			run: async () => mediumLine(await runMedium('manual')),
+			run: async (stop) => mediumLine(await runMedium('manual', stop)),
 		},
 		{
 			id: 'finish',
 			name: 'Finish waiting articles',
 			enabled: async () => finishSupported() && !!(await loadReadingSettings()).token && isEnabled(await loadFinishState(store), true),
-			run: async () => finishLine(await runFinish(manual ? 'now' : 'alarm')),
+			run: async (stop) => finishLine(await runFinish(manual ? 'now' : 'alarm', stop)),
 		},
 		{
 			id: 'youtube',
 			name: 'YouTube',
 			enabled: () => isOn('youtube'),
-			run: async () => {
-				const r = await runYoutubeSync(makeYoutubeDeps(), manual ? 'manual' : 'alarm');
+			run: async (stop) => {
+				const r = await runYoutubeSync(makeYoutubeDeps(stop), manual ? 'manual' : 'alarm');
 				const st = await loadState(store, 'youtube');
 				if (r.stopped === 'no-source') return 'choose Watch later or a playlist in Settings';
 				if (st.signedOut) return 'sign in to YouTube in this browser';
@@ -234,7 +247,7 @@ function buildJobs(manual: boolean): SyncJob[] {
 			id,
 			name: LIST_SERVICES[id].name,
 			enabled: LIST_SERVICES[id].buttonOnly ? manualOnly(manual, () => isOn(id)) : () => isOn(id),
-			run: () => runList(id, 'sync'),
+			run: (stop: AbortSignal) => runList(id, 'sync', stop),
 		})),
 	];
 	if (IS_STORE_BUILD) return jobs.filter((j) => j.id === 'substack' || j.id === 'finish');
@@ -247,7 +260,7 @@ function wakeJob(): SyncJob {
 		id: 'finish',
 		name: 'Finish waiting articles',
 		enabled: async () => true,
-		run: async () => finishLine(await runFinish('wake-rerun')),
+		run: async (stop) => finishLine(await runFinish('wake-rerun', stop)),
 	};
 }
 
@@ -292,7 +305,7 @@ async function ensurePollAlarm(): Promise<void> {
  */
 export function runPoll() {
 	const job = buildJobs(false).find((j) => j.id === 'finish')!;
-	job.run = async () => finishLine(await runFinish('poll'));
+	job.run = async (stop) => finishLine(await runFinish('poll', stop));
 	return runSequence([job], sequenceDeps, 'poll', { recordRun: false, quiet: true, wakeJob: wakeJob() });
 }
 
@@ -315,34 +328,34 @@ export function runOne(id: 'finish' | SyncService, trigger: 'older' | 'finish-no
 	if (trigger === 'finish-now') {
 		// Works even with the finisher's own switch off, as Finish now always did.
 		job.enabled = async () => finishSupported();
-		job.run = async () => finishLine(await runFinish('now'));
+		job.run = async (stop) => finishLine(await runFinish('now', stop));
 	} else if (trigger === 'finish-push') {
 		// A wake from the server: finish only, no gap; keeps the finisher's switch.
-		job.run = async () => finishLine(await runFinish('push'));
+		job.run = async (stop) => finishLine(await runFinish('push', stop));
 	} else if (id === 'substack') {
-		job.run = async () => {
-			const r = await runSubstackSync(makeDeps('substack'), 'older');
+		job.run = async (stop) => {
+			const r = await runSubstackSync(makeDeps('substack', stop), 'older');
 			return `${r.sent} saved, ${r.failed} could not be read${r.stopped ? `, stopped (${r.stopped})` : ''}`;
 		};
 	} else if (id === 'medium') {
 		// Load older: Medium, then finish in the same locked sequence, so the links just
 		// sent without text are filled right away.
 		job.enabled = () => isOn('medium');
-		job.run = async () => mediumLine(await runMedium('older'));
+		job.run = async (stop) => mediumLine(await runMedium('older', stop));
 		const finish = buildJobs(true).find((j) => j.id === 'finish')!;
 		return runSequence([job, finish], sequenceDeps, trigger, { recordRun: false, wakeJob: wakeJob() });
 	} else if (id === 'instagram') {
-		job.run = async () => {
-			const r = await runInstagramSync(makeAdminDeps('instagram'), 'older');
+		job.run = async (stop) => {
+			const r = await runInstagramSync(makeAdminDeps('instagram', stop), 'older');
 			return r.stopped ? (r.message ?? `stopped (${r.stopped})`) : `${r.sent} saved${r.message ? `. ${r.message}` : ''}`;
 		};
 	} else if (isListService(id)) {
 		// Load older is a press, so the button-only rule does not apply.
 		job.enabled = () => isOn(id);
-		job.run = () => runList(id, 'older');
+		job.run = (stop) => runList(id, 'older', stop);
 	} else if (id === 'youtube') {
-		job.run = async () => {
-			const r = await runYoutubeSync(makeYoutubeDeps(), 'older');
+		job.run = async (stop) => {
+			const r = await runYoutubeSync(makeYoutubeDeps(stop), 'older');
 			const st = await loadState(store, 'youtube');
 			if (r.stopped === 'signed-out') return 'sign in to YouTube in this browser';
 			if (r.stopped) return st.lastError ?? `stopped (${r.stopped})`;
@@ -358,8 +371,8 @@ export function initSyncRunner(): void {
 	void closeLeftoverMediumWindow();
 	void scheduleAlarm(false);
 	void ensurePollAlarm();
-	// Every listener below gives its promise back to the browser: Firefox keeps the background
-	// page until it settles, where it could otherwise stop it mid-run. Chrome ignores it.
+	// Every listener below gives its promise back to the browser, which buys a run 30 seconds in
+	// Firefox, once, and nothing in Chrome. What keeps the background there for a whole run is run-alive.ts.
 	api?.onAlarm.addListener((alarm: { name: string }) => {
 		if (alarm.name === SYNC_ALARM) return runAll('alarm');
 		if (alarm.name === POLL_ALARM) return runPoll();
@@ -427,7 +440,7 @@ export function initSyncRunner(): void {
 			return reply((async () => {
 				const state = await loadState(store, service);
 				// A run holds its own copy of the state and saves it at the end, which would undo this.
-				if (state.running && Date.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) throw new Error('A sync is running. Try again when it ends.');
+				if (isRunning(state, await loadBeat(store), Date.now())) throw new Error('A sync is running. Try again when it ends.');
 				state.options = { ...(state.options ?? {}), [option]: (req as any).value === true };
 				await saveState(store, service, state);
 			})());
@@ -436,7 +449,7 @@ export function initSyncRunner(): void {
 		if (!IS_STORE_BUILD && req.action === 'youtubeCheckPlaylist' && typeof req.input === 'string') {
 			if (!fromSettings) return undefined;
 			const input = req.input;
-			return reply(checkPlaylist(makeDeps('youtube'), input));
+			return reply(checkPlaylist(plainDeps('youtube'), input));
 		}
 		// YouTube settings: Watch later, the checked playlist, Include Shorts. Not while a run holds the state.
 		if (!IS_STORE_BUILD && req.action === 'youtubeSetConfig' && req.change && typeof req.change === 'object') {
@@ -444,7 +457,7 @@ export function initSyncRunner(): void {
 			const change = req.change as YoutubeConfigChange & { playlistInput?: string };
 			return reply((async () => {
 				const state = await loadState(store, 'youtube');
-				if (state.running && Date.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) throw new Error('A YouTube sync is running. Try again when it ends.');
+				if (isRunning(state, await loadBeat(store), Date.now())) throw new Error('A YouTube sync is running. Try again when it ends.');
 				const next: YoutubeConfigChange = { watchLater: change.watchLater, includeShorts: change.includeShorts };
 				// A playlist is accepted only as a checked id plus its title; clearing sends null.
 				if (change.playlist === null) next.playlist = null;

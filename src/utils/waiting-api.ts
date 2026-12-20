@@ -1,6 +1,6 @@
 // READ-181: the two LazyReader calls the finisher makes. Kept in one small
 // file so the shapes are easy to adjust (the server side is built in parallel).
-//   POST {base}/listWaiting  x-reader-token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'], manual?: true } -> { items: [{ id, url, title, created_at, code }] }
+//   POST {base}/listWaiting  x-reader-token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'], manual?: true, skip?: [id] } -> { items: [{ id, url, title, created_at, code }] }
 //        code is 'needs_text' (an article) 'needs_transcript' (a YouTube video, READ-38) or
 //        'needs_feed' (READ-414, a followed site's feed the server cannot open);
 //        a server that predates it sends no code, read as 'needs_text'.
@@ -22,6 +22,11 @@ export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
 const ALL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript', 'needs_feed'];
 
+// The server names this many saves at most, the oldest first (feeds come on top of them),
+// and looks at this many ids of `skip`.
+export const LIST_PAGE = 20;
+export const SKIP_LIMIT = 100;
+
 export interface WaitingItem {
 	id: string;
 	url: string;
@@ -36,6 +41,8 @@ export interface ListRequest {
 	// Someone pressed a button. The server tells people whether a browser finishes
 	// their waiting saves by itself, and a press says nothing about that.
 	manual?: boolean;
+	// Saves to leave out of the answer. One that is missing from it may still wait.
+	skip?: readonly string[];
 }
 
 export interface ListResult {
@@ -117,9 +124,9 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 	const bad = { ok: false, status: 401, error: 'Missing capture URL or token' };
 	const missing = !token || !listUrl || !provideUrl || !provideFeedUrl;
 	return {
-		async list({ codes = ALL_CODES, manual = false } = {}) {
+		async list({ codes = ALL_CODES, manual = false, skip = [] } = {}) {
 			if (missing) return { ...bad, items: [] };
-			const r = await post(fetchFn, listUrl!, token, { codes, ...(manual ? { manual: true } : {}) });
+			const r = await post(fetchFn, listUrl!, token, { codes, ...(manual ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
 			return { ok: r.ok, status: r.status, items: r.ok ? parseWaitingItems(r.json) : [], error: r.error };
 		},
 		async provideText(itemId, text, title, publisher, html) {

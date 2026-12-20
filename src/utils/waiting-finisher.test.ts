@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createWaitingApi, endpointUrl, parseWaitingItems } from './waiting-api';
 import { FEED_MAX_BYTES, feedTextFits, isCheckPageTitle, pickFeedText } from './feed-read';
-import type { WaitingApi, WaitingItem, ProvideResult } from './waiting-api';
+import { LIST_PAGE, SKIP_LIMIT, type WaitingApi, type WaitingItem, type ProvideResult } from './waiting-api';
+import { CUT_OFF } from './sync-schedule';
 import {
-	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, ReadGivenUp, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
+	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeCheck, describeFinishStatus, FORGET_AFTER_MS, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, ReadGivenUp, restingSaves, stillKnown, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
 	type FinisherDeps,
 } from './waiting-finisher';
 import { PREVIEW_NOTE } from './substack-sync';
@@ -31,6 +32,8 @@ function setup(opts: {
 	fallback?: (url: string) => string | null;
 	provide?: (id: string, text?: string) => ProvideResult;
 	list?: { ok: boolean; status?: number };
+	// How many saves the server names at most.
+	page?: number;
 	hasToken?: boolean;
 	noFallback?: boolean;
 	transcript?: (videoId: string) => TranscriptRead | Error;
@@ -45,14 +48,16 @@ function setup(opts: {
 	const opened: string[] = [];
 	const listed: Array<readonly string[] | undefined> = [];
 	const pressed: boolean[] = [];
+	const skips: Array<readonly string[]> = [];
 	const provided: Array<{ id: string; text?: string; title?: string; publisher?: string; html?: string; outcome?: string }> = [];
 	let t = 10_000_000;
 	const api: WaitingApi = {
 		// Like the server: only the codes that were asked for, all of them when none were named.
-		list: async ({ codes, manual } = {}) => {
+		list: async ({ codes, manual, skip = [] } = {}) => {
 			listed.push(codes);
 			pressed.push(!!manual);
-			return { ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: (opts.items ?? []).filter((i) => !codes || codes.includes(i.code)) };
+			skips.push(skip);
+			return { ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: (opts.items ?? []).filter((i) => (!codes || codes.includes(i.code)) && !skip.includes(i.id)).slice(0, opts.page) };
 		},
 		provideText: async (id, text, title, publisher, html) => { provided.push({ id, text, title: title || undefined, ...(publisher ? { publisher } : {}), ...(html ? { html } : {}) }); return opts.provide?.(id, text) ?? { ok: true, status: 200 }; },
 		markUnreadable: async (id) => { provided.push({ id, outcome: 'unreadable' }); return opts.provide?.(id) ?? { ok: true, status: 200 }; },
@@ -92,7 +97,7 @@ function setup(opts: {
 		now: () => (t += 1000),
 		random: () => 0,
 	};
-	return { deps, store, fetched, opened, listed, pressed, provided, transcriptCalls, feedSent, feedWindowCalls, advance: (ms: number) => { t += ms; } };
+	return { deps, store, fetched, opened, listed, pressed, skips, provided, transcriptCalls, feedSent, feedWindowCalls, advance: (ms: number) => { t += ms; } };
 }
 
 describe('waiting-api', () => {
@@ -167,14 +172,13 @@ describe('trigger throttle', () => {
 		expect(shouldRun('now', s, true, now)).toBeNull();
 		expect(shouldRun('alarm', { ...s, lastAttemptAt: now - AUTO_MIN_GAP_MS - 1 }, true, now)).toBeNull();
 	});
-	it('needs a token; off blocks automatic runs only; a fresh lock blocks all, a stale one does not', () => {
+	it('needs a token; off blocks automatic runs only; a flag left by a run that died blocks none', () => {
 		expect(shouldRun('now', emptyFinishState(), false, now)).toBe('no-token');
 		expect(shouldRun('alarm', { ...emptyFinishState(), enabled: false }, true, now)).toBe('disabled');
 		expect(shouldRun('now', { ...emptyFinishState(), enabled: false }, true, now)).toBeNull();
 		expect(shouldRun('alarm', emptyFinishState(), true, now)).toBeNull(); // on by default with a token
 		const running = { ...emptyFinishState(), running: true, lastAttemptAt: now - 60_000 };
-		expect(shouldRun('now', running, true, now)).toBe('busy');
-		expect(shouldRun('now', { ...running, lastAttemptAt: now - 16 * 60_000 }, true, now)).toBeNull();
+		for (const trigger of ['now', 'push', 'poll'] as const) expect(shouldRun(trigger, running, true, now)).toBeNull();
 	});
 	it('a throttled run does nothing', async () => {
 		const { deps, fetched, provided } = setup({ items: [item(1)], state: { lastAttemptAt: 10_000_000 - 1000 } });
@@ -193,7 +197,6 @@ describe('push wake (READ-247)', () => {
 		expect(shouldRun('push', at(1000), true, now)).toBeNull();
 		expect(shouldRun('push', { ...emptyFinishState(), enabled: false }, true, now)).toBe('disabled');
 		expect(shouldRun('push', emptyFinishState(), false, now)).toBe('no-token');
-		expect(shouldRun('push', { ...emptyFinishState(), running: true, lastAttemptAt: now - 60_000 }, true, now)).toBe('busy');
 	});
 	it('the rerun after a busy wake has no gap', () => {
 		expect(shouldRun('wake-rerun', { ...emptyFinishState(), lastAttemptAt: now - 1000 }, true, now)).toBeNull();
@@ -251,12 +254,8 @@ describe('runFinisher', () => {
 		expect(r).toMatchObject({ finished: 1, membersOnly: 1, stopped: null });
 		expect(provided.map((p) => p.id)).toEqual(['i1', 'i2']);
 		expect(store.data[FINISH_KEY].running).toBe(false);
-		expect(store.data[FINISH_KEY].waitingCount).toBe(2);
 	});
 
-	it('prunes attempts to the ids the list returned', () => {
-		expect(pruneAttempts({ i1: 2, gone: 1 }, [item(1)])).toEqual({ i1: 2 });
-	});
 	it('prunes stored attempts on a run', async () => {
 		const { deps, store } = setup({ items: [item(1)], state: { attempts: { gone: 2, i1: 1 } }, pages: () => ({ status: 200, html: '' }) });
 		await runFinisher(deps, 'now');
@@ -419,12 +418,12 @@ describe('runFinisher', () => {
 describe('describeFinishStatus wording', () => {
 	it('no token points to Connection', async () => {
 		const { describeFinishStatus, emptyFinishState } = await import('./waiting-finisher');
-		expect(describeFinishStatus(emptyFinishState(), false, 0)).toBe('Connect to Lazy Reader first (see Connection).');
+		expect(describeFinishStatus(emptyFinishState(), false, null, 0)).toBe('Connect to Lazy Reader first (see Connection).');
 	});
 	it('every status line starts with a capital letter', async () => {
 		const { describeFinishStatus, emptyFinishState } = await import('./waiting-finisher');
 		const s = { ...emptyFinishState(), enabled: true, lastRunAt: 0 };
-		expect(describeFinishStatus(s, true, 5 * 60000)).toMatch(/^[A-Z0-9]/);
+		expect(describeFinishStatus(s, true, null, 5 * 60000)).toMatch(/^[A-Z0-9]/);
 	});
 });
 
@@ -450,7 +449,7 @@ describe('READ-48 all-sites grant', () => {
 		expect(finishNeedsAccess(s, true, true)).toBe(false);
 		expect(finishNeedsAccess(s, false, false)).toBe(false);
 		expect(finishNeedsAccess({ ...s, enabled: false }, true, false)).toBe(false);
-		expect(describeFinishStatus(s, true, 0, false)).toBe('Off until you allow access to the sites you save from.');
+		expect(describeFinishStatus(s, true, null, 0, false)).toBe('Off until you allow access to the sites you save from.');
 	});
 });
 
@@ -1016,12 +1015,6 @@ describe('the 5 minute check', () => {
 		expect(shouldRun('poll', emptyFinishState(), false, now)).toBe('no-token');
 		expect(shouldRun('poll', emptyFinishState(), true, now, false)).toBe('no-access');
 	});
-	it('holds the lock: other runs are busy while it is fresh, and free after 15 minutes', () => {
-		const now = 1_000_000_000;
-		const held = { ...emptyFinishState(), checkAliveAt: now - MIN };
-		expect(shouldRun('now', held, true, now)).toBe('busy');
-		expect(shouldRun('now', { ...held, checkAliveAt: now - 16 * MIN }, true, now)).toBeNull();
-	});
 	it('leaves videos alone for an hour after YouTube refused, while articles still go', async () => {
 		let blocked = true;
 		const t = setup({ items: [video(1), video(2), item(1)], extract: () => full(), transcript: () => (blocked ? { text: null, blocked: true } : { text: full(), blocked: false }) });
@@ -1040,9 +1033,9 @@ describe('the 5 minute check', () => {
 		const opts: Parameters<typeof setup>[0] = { items: [item(1), feedItem], extract: () => full(), pages: () => ({ status: 200, html: '<rss></rss>' }) };
 		const t = setup(opts);
 		await runFinisher(t.deps, 'alarm');
-		const row = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt);
+		const row = () => describeFinishStatus(t.store.data[FINISH_KEY], true, null, t.store.data[FINISH_KEY].lastRunAt);
 		const before = row();
-		expect(before).toBe('2 waiting, last run just now (2 finished, 0 members only, 0 could not be opened)');
+		expect(before).toBe('Last sync just now (2 finished, 0 members only, 0 could not be opened)');
 		let during = '';
 		const list = t.deps.api.list;
 		t.deps.api.list = async (ask) => { during = row(); return list(ask); };
@@ -1082,8 +1075,9 @@ describe('a press tells the server it is one', () => {
 		await api.list({ manual: true });
 		await api.list({ codes: ['needs_text'] });
 		await api.list();
+		await api.list({ skip: ['a', 'b'] });
 		const all = ['needs_text', 'needs_transcript', 'needs_feed'];
-		expect(bodies).toEqual([{ codes: all, manual: true }, { codes: ['needs_text'] }, { codes: all }]);
+		expect(bodies).toEqual([{ codes: all, manual: true }, { codes: ['needs_text'] }, { codes: all }, { codes: all, skip: ['a', 'b'] }]);
 	});
 });
 
@@ -1124,31 +1118,120 @@ describe('the three tries of a save', () => {
 	});
 });
 
-describe('what Settings says about a check that finished a save', () => {
+describe('what Settings says about the 5 minute check', () => {
 	const MIN = 60_000;
-	const row = (t: ReturnType<typeof setup>, after: number) => {
-		const s = t.store.data[FINISH_KEY];
-		return describeFinishStatus(s, true, (s.checkFinishedAt ?? s.lastRunAt) + after);
-	};
-	it('names it when no other run ever ran, and a later check that found nothing does not change it', async () => {
-		const opts: Parameters<typeof setup>[0] = { items: [item(1)], extract: () => full() };
+	type Opts = Parameters<typeof setup>[0];
+	const line = (t: ReturnType<typeof setup>, after = 0) => describeCheck(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastCheckAt + after);
+
+	it('when it was and what came of it, each time', async () => {
+		const opts: Opts = { items: [item(1), item(2)], extract: () => full(), provide: (id) => (id === 'i2' ? { ok: false, status: 409 } : { ok: true, status: 200 }) };
+		const t = setup(opts);
+		expect(describeCheck(emptyFinishState(), true, 0)).toBe('No 5 minute check yet');
+		await runFinisher(t.deps, 'poll');
+		expect(line(t, 3 * MIN)).toBe('Last 5 minute check 3 min ago: 1 finished, 1 not readable yet');
+		opts.items = [];
+		t.advance(30 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(line(t)).toBe('Last 5 minute check just now: nothing to read. A check last finished a save 30 min ago');
+	});
+	it('why it failed, until one gets through', async () => {
+		const opts: Opts = { items: [], list: { ok: false, status: 401 } };
 		const t = setup(opts);
 		await runFinisher(t.deps, 'poll');
-		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
-		opts.items = [];
-		t.advance(5 * MIN);
+		expect(line(t)).toBe('Last 5 minute check just now: failed. Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
+		opts.list = { ok: true };
 		await runFinisher(t.deps, 'poll');
-		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
+		expect(line(t)).toBe('Last 5 minute check just now: nothing to read');
 	});
-	it('adds it to the last run while it is the newer of the two', async () => {
-		const opts: Parameters<typeof setup>[0] = { items: [] };
-		const t = setup({ ...opts, extract: () => full() });
-		await runFinisher(t.deps, 'alarm');
-		t.store.data[FINISH_KEY].checkFinishedAt = t.store.data[FINISH_KEY].lastRunAt + MIN;
-		expect(row(t, 0)).toBe('0 waiting, last run 1 min ago (0 finished, 0 members only, 0 could not be opened). The 5 minute check finished a save just now');
-		t.advance(20 * MIN);
-		await runFinisher(t.deps, 'alarm');
-		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt)).not.toContain('check');
+	it('nothing while the switch is off, and the line about syncs does not pass for it', () => {
+		expect(describeCheck(emptyFinishState(), false, 0)).toBe('');
+		expect(describeFinishStatus(emptyFinishState(), true, null, 0)).toBe('Not part of a sync yet');
+	});
+	it('a run that died does not stay on "Finishing..."', () => {
+		const s = { ...emptyFinishState(), running: true, lastAttemptAt: 1000 };
+		expect(describeFinishStatus(s, true, { since: 900, at: 1000 }, 2000)).toBe('Finishing...');
+		expect(describeFinishStatus(s, true, { since: 900, at: 1000 }, 5 * MIN)).toBe(CUT_OFF);
+	});
+});
+
+describe('saves that rest are left out of the question', () => {
+	const MIN = 60_000;
+	const HOUR = ITEM_RETRY_MS;
+	const T0 = 10_000_000;
+
+	it('names them, the longest resting first, and no more than the server looks at', () => {
+		const s = { ...emptyFinishState(), attempts: { b: 2 }, triedAt: { a: T0 - 10 * MIN, b: T0 - 20 * HOUR, c: T0 - 2 * HOUR } };
+		expect(restingSaves(s, T0)).toEqual(['b', 'a']);
+	});
+	it('a full page of resting saves does not hide a newer one', async () => {
+		const old = Array.from({ length: LIST_PAGE }, (_, i) => item(i + 1));
+		const opts: Parameters<typeof setup>[0] = { items: old, page: LIST_PAGE, pages: () => new Error('offline'), noFallback: true };
+		const t = setup(opts);
+		await runFinisher(t.deps, 'poll');
+		await runFinisher(t.deps, 'poll');
+		expect(t.fetched).toHaveLength(LIST_PAGE);
+		opts.items = [...old, item(99)];
+		await runFinisher(t.deps, 'poll');
+		expect(t.skips[2]).toHaveLength(LIST_PAGE);
+		expect(t.fetched[LIST_PAGE]).toBe(item(99).url);
+	});
+	it('a press leaves nothing out', async () => {
+		const t = setup({ items: [item(1)], extract: () => full(), state: { triedAt: { i1: T0 - MIN } } });
+		await runFinisher(t.deps, 'now');
+		expect(t.skips).toEqual([[]]);
+	});
+	it('sends 100 ids at most', async () => {
+		const triedAt = Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`r${i}`, T0 - 30 * MIN + i]));
+		const t = setup({ items: [], state: { triedAt } });
+		await runFinisher(t.deps, 'poll');
+		expect(t.skips[0]).toHaveLength(SKIP_LIMIT);
+		expect(t.skips[0][0]).toBe('r0');
+	});
+	it('what is known of a save that was left out stays, so it still gets its last try and is given up', async () => {
+		const t = setup({ items: [item(1)], pages: () => new Error('offline'), noFallback: true, state: { attempts: { i1: 2 }, triedAt: { i1: T0 - MIN } } });
+		for (let i = 0; i < 12 * 23; i++) { await runFinisher(t.deps, 'poll'); t.advance(5 * MIN); }
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({ i1: 2 });
+		expect(t.fetched).toEqual([]);
+		t.advance(2 * HOUR);
+		await runFinisher(t.deps, 'poll');
+		expect(t.provided).toEqual([{ id: 'i1', outcome: 'unreadable' }]);
+	});
+	it('forgets a save the server could have named and did not; the others go after 8 days', () => {
+		const DAY = 24 * HOUR;
+		const now = 100 * DAY;
+		const triedAt = { listed: now - 20 * DAY, left: now - 2 * DAY, old: now - FORGET_AFTER_MS, gone: now - 2 * DAY, recent: now - MIN };
+		const known = (items: WaitingItem[], skipped: string[]) => Object.keys(triedAt).filter(stillKnown(items, skipped, triedAt, now));
+		const listed = { ...item(1), id: 'listed' };
+		expect(known([listed], ['left', 'old'])).toEqual(['listed', 'left', 'recent']);
+		// A full answer had no place for more, so what is missing from it may still wait.
+		expect(known([listed, ...Array.from({ length: LIST_PAGE - 1 }, (_, i) => item(i + 1))], [])).toEqual(['listed', 'left', 'gone', 'recent']);
+	});
+});
+
+describe('a background that is stopped in the middle', () => {
+	it('has written down the try, so the next check leaves that save alone and reads the others', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [item(1), item(2)], extract: () => full() };
+		const t = setup(opts);
+		const read = t.deps.fetchPage;
+		// The first read never comes back, as when the background is gone.
+		t.deps.fetchPage = () => new Promise(() => {});
+		void runFinisher(t.deps, 'poll');
+		await new Promise((r) => setTimeout(r, 0));
+		t.deps.fetchPage = read;
+		t.advance(5 * 60_000);
+		expect((await runFinisher(t.deps, 'poll')).skipped).toBeNull();
+		expect(t.provided.map((p) => p.id)).toEqual(['i2']);
+	});
+	it('a run that used up its time costs no save a try', async () => {
+		const stop = new AbortController();
+		const t = setup({ items: [item(1), item(2), video(1)] });
+		t.deps.stop = stop.signal;
+		t.deps.fetchPage = async () => { stop.abort(new Error('It took too long')); throw stop.signal.reason; };
+		const r = await runFinisher(t.deps, 'poll');
+		expect(r.stopped).toBe('error');
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({});
+		expect(t.provided).toEqual([]);
+		expect(t.store.data[FINISH_KEY].lastCheckResult).toBe('failed. It took too long');
 	});
 });
 
@@ -1181,23 +1264,5 @@ describe('reads that must not cost a save', () => {
 		const t = setup({ items: [...resting, item(16)], extract: () => full(), state: { attempts: ids, triedAt: Object.fromEntries(resting.map((i) => [i.id, 9_000_000])) } });
 		await runFinisher(t.deps, 'poll');
 		expect(t.provided.map((p) => p.id)).toEqual(['i16']);
-	});
-});
-
-describe('a check that is turned away because of the token', () => {
-	it('says so in Settings until a check or a run gets through', async () => {
-		const opts: Parameters<typeof setup>[0] = { items: [], list: { ok: false, status: 401 } };
-		const t = setup(opts);
-		const line = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now());
-		await runFinisher(t.deps, 'poll');
-		expect(line()).toBe('Last check failed: Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
-		opts.list = { ok: true };
-		await runFinisher(t.deps, 'poll');
-		expect(line()).toBe('No run yet');
-	});
-	it('other failures stay out of the row, since the next check is minutes away', async () => {
-		const t = setup({ items: [], list: { ok: false, status: 503 } });
-		await runFinisher(t.deps, 'poll');
-		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now())).toBe('No run yet');
 	});
 });

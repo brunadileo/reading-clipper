@@ -406,7 +406,6 @@ export async function runYoutubeSync(deps: YoutubeDeps, kind: YoutubeRunKind): P
 	const result: YoutubeRunResult = { sent: 0, failed: 0, withTranscript: 0, shortsSkipped: 0, unavailable: 0, transcriptsBlocked: false, note: null, stopped: null };
 	const state = await loadState(deps.store, 'youtube');
 	if (!state.enabled) return result;
-	if (state.running && deps.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) return result;
 	const cfg = ytConfig(state);
 	state.running = true;
 	state.lastAttemptAt = deps.now();

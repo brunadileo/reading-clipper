@@ -179,8 +179,6 @@ export async function runSubstackSync(deps: SyncDeps, kind: SubstackRunKind): Pr
 	const result: SubstackRunResult = { sent: 0, failed: 0, stopped: null };
 	const state = await loadState(deps.store, 'substack');
 	if (!state.enabled) return result;
-	// A run killed with the service worker leaves running set; it counts as stale after 15 minutes.
-	if (state.running && deps.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) return result;
 	state.running = true;
 	state.lastAttemptAt = deps.now();
 	await saveState(deps.store, 'substack', state);

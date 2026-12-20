@@ -164,7 +164,7 @@ describe('runInstagramSync', () => {
 		expect(asked).toBe(0);
 	});
 
-	it('a press ignores a stored running flag from a dead run, for a non-admin too; a scheduled run does not', async () => {
+	it('a running flag left by a run that died holds nothing back, the hour does', async () => {
 		const state = { running: true, lastAttemptAt: 1_000_000 - 5 * 60 * 1000 };
 		const press = makeDeps({ route: igRoute(5), store: enabled(state) });
 		(press.deps as any).now = () => 1_000_000;
@@ -182,8 +182,7 @@ describe('runInstagramSync', () => {
 
 		const sched = makeDeps({ route: igRoute(5), store: enabled(state) });
 		(sched.deps as any).now = () => 1_000_000;
-		expect(await runInstagramSync(sched.deps, 'scheduled')).toEqual({ sent: 0, username: null, stopped: null, message: null });
-		expect(sched.fetchFn.calls).toEqual([]);
+		expect((await runInstagramSync(sched.deps, 'scheduled')).stopped).toBe('too-soon');
 	});
 
 	it('a scheduled run after a scheduled run leaves the hourly floor to the shared schedule', async () => {
@@ -373,5 +372,53 @@ describe('Instagram saved collections (READ-581)', () => {
 		expect(r.stopped).toBeNull();
 		expect(r.sent).toBe(3);
 		expect(tags).toEqual({ A1: undefined, B2: undefined, C3: undefined });
+	});
+});
+
+describe('a run that is stopped between two posts', () => {
+	const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `s${from + i}`);
+	const hour = (n: number) => n * 3_600_000;
+	type Store = ReturnType<typeof enabled>;
+
+	function at(store: Store, total: number, now: number) {
+		const t = makeDeps({ route: igRoute(total), store });
+		(t.deps as any).now = () => now;
+		return t;
+	}
+	/** Sends `count` posts and then gets no answer any more, as when the background is gone. */
+	async function stopped(store: Store, total: number, now: number, count: number) {
+		const t = at(store, total, now);
+		const send = t.deps.send;
+		t.deps.send = (...args) => (t.sent.length >= count ? new Promise(() => {}) : send(...args));
+		const before = store.data['sync:instagram'].knownIds.length;
+		void runInstagramSync(t.deps, 'scheduled');
+		await vi.waitFor(() => expect(store.data['sync:instagram'].knownIds).toHaveLength(before + count));
+		return t.sent.map((p) => p.id);
+	}
+	async function finished(store: Store, total: number, now: number, kind: 'scheduled' | 'older' = 'scheduled') {
+		const t = at(store, total, now);
+		expect((await runInstagramSync(t.deps, kind)).stopped).toBeNull();
+		return t.sent.map((p) => p.id);
+	}
+
+	it('a first read goes on where it was, up to 100 posts in all', async () => {
+		const store = enabled();
+		expect(await stopped(store, 250, hour(1), 37)).toEqual(ids(0, 37));
+		expect(await stopped(store, 250, hour(3), 4)).toEqual(ids(37, 41));
+		expect(await finished(store, 250, hour(5))).toEqual(ids(41, 100));
+		expect(store.data['sync:instagram'].unfinished).toBeUndefined();
+		expect(store.data['sync:instagram'].olderCursor).toBe('m10');
+	});
+	it('a later sync does not take its own posts for the saved ones it stops at', async () => {
+		const store = enabled({ knownIds: ids(9, 40), lastSuccess: 5, lastAttemptAt: 0 });
+		expect(await stopped(store, 40, hour(1), 4)).toEqual(ids(0, 4));
+		expect(await finished(store, 40, hour(3))).toEqual(ids(4, 9));
+		expect(await finished(store, 40, hour(5))).toEqual([]);
+	});
+	it('Load older in between goes on from there too, and the next sync has nothing left', async () => {
+		const store = enabled();
+		await stopped(store, 250, hour(1), 30);
+		expect(await finished(store, 250, hour(3), 'older')).toEqual(ids(30, 130));
+		expect(await finished(store, 250, hour(5))).toEqual([]);
 	});
 });

@@ -81,6 +81,7 @@ export interface SyncState {
 	lastError: string | null;
 	signedOut: boolean;
 	lastResult: string | null;
+	// For Settings (sync-schedule.ts, isRunning). Holds nothing back: a run that died leaves it on.
 	running: boolean;
 }
 

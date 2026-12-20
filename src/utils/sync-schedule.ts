@@ -2,6 +2,7 @@
 // whole clipper, and the sequencer that runs the jobs strictly one after the
 // other. Pure TypeScript with injected storage, clock and sleep, so every rule
 // is unit-testable. No browser API is imported here.
+import { runLimited } from './job-limit';
 import type { SyncStore } from './sync-core';
 
 export type SyncFrequency = 'hourly' | 'every3h' | 'twiceDaily' | 'daily' | 'manual';
@@ -20,7 +21,10 @@ export const SCHEDULE_VERSION = 2;
 // Set when a push wake found the sequence busy; the sequence reruns finish once when it ends.
 export const PENDING_WAKE_KEY = 'finish:pendingWake';
 export const MIN_INTERVAL_MINUTES = 60;
-export const STALE_RUN_MS = 15 * 60 * 1000;
+// The sign of life of the run that is going (run-alive.ts), and when it is too old to be one.
+export const BEAT_KEY = 'sync:alive';
+export const BEAT_MS = 20_000;
+export const BEAT_STALE_MS = 60_000;
 export const JOB_PAUSE_MS = 3000;
 export const SCHEDULE_KEY = 'sync:schedule';
 // The fixed order of the jobs (plan choice 26, READ-38 choice 4). New jobs go after existing ones.
@@ -103,6 +107,14 @@ export async function loadSchedule(store: SyncStore): Promise<ScheduleState> {
 	return s;
 }
 
+/** The sign of life of a run: when the run started, and when it last gave one. */
+export interface Beat {
+	since: number;
+	at: number;
+}
+
+export const loadBeat = async (store: SyncStore): Promise<Beat | null> => (await store.get(BEAT_KEY)) ?? null;
+
 export const saveSchedule = (store: SyncStore, s: ScheduleState) => store.set(SCHEDULE_KEY, s);
 
 export interface SyncJob {
@@ -110,13 +122,16 @@ export interface SyncJob {
 	name: string;
 	enabled: () => Promise<boolean>;
 	// Returns a short result line. Throwing counts as this job's failure only.
-	run: () => Promise<string>;
+	// `stop` is aborted when the job has used up its time.
+	run: (stop: AbortSignal) => Promise<string>;
 }
 
 export interface SequenceDeps {
 	store: SyncStore;
 	now: () => number;
 	sleep: (ms: number) => Promise<void>;
+	// Starts the signs of life of a run, and gives back what ends them.
+	startBeating?: () => Promise<() => void>;
 }
 
 export interface SequenceResult {
@@ -124,8 +139,9 @@ export interface SequenceResult {
 	ran: Array<{ id: string; ok: boolean; message: string }>;
 }
 
-// The stored flag alone cannot stop two triggers that arrive together (each
-// reads it before either saves), so the worker also keeps this in memory.
+// The lock. The browser has one background at a time, and every run goes through here,
+// so this is all it takes. A running flag in storage is only for Settings to show: the
+// background can be stopped in the middle of a run, and then the flag stays.
 let inFlight = false;
 
 // The 5 minute check that holds the lock: what it runs, and when it lets go.
@@ -159,7 +175,7 @@ async function clearRunning(store: SyncStore): Promise<void> {
 		s.running = false;
 		s.step = null;
 		await saveSchedule(store, s);
-	} catch { /* a stale flag stops counting after 15 minutes */ }
+	} catch { /* Settings sees that nothing is alive */ }
 }
 
 /**
@@ -168,8 +184,7 @@ async function clearRunning(store: SyncStore): Promise<void> {
  * not "manual"; 'now', 'older' and 'finish-now' run at once. A second trigger
  * while a run is going is ignored, except a press during the 5 minute check, which
  * runs right after it. Never throws.
- * A press ('now', 'older', 'finish-now') ignores a stored running flag left by a dead run (READ-345);
- * only the in-memory lock stops it.
+ * A running flag left in storage by a run that died holds nothing back.
  * recordRun false (Load older, web Finish now) leaves the schedule's clock alone.
  * quiet (the 5 minute check) takes the lock and writes nothing to the schedule: its
  * status line is about syncs, and a failed one must not be replaced minutes later.
@@ -188,14 +203,12 @@ export async function runSequence(
 	if (inFlight) { out.skipped = 'busy'; return out; }
 	inFlight = true;
 	let checkEnded = () => {};
+	let stopBeating = () => {};
 	if (opts.quiet) runningCheck = { name: jobs[0]?.name ?? '', ended: new Promise((resolve) => { checkEnded = resolve; }) };
 	try {
 		const state = await loadSchedule(deps.store);
 		const scheduled = trigger === 'alarm' || trigger === 'startup' || trigger === 'idle';
 		const now = deps.now();
-		// READ-345: inFlight above already proves no run is alive in this worker, so a
-		// stored flag is a dead run. Only triggers that did not come from a press honour it.
-		if (!isPress(trigger) && isRunning(state, now)) { out.skipped = 'busy'; return out; }
 		if (scheduled) {
 			if (state.frequency === 'manual') { out.skipped = 'manual'; return out; }
 			if (!isDue(state.frequency, state.lastRunAt, now)) { out.skipped = 'not-due'; return out; }
@@ -210,10 +223,12 @@ export async function runSequence(
 			return out;
 		}
 
+		// Before the flag: a flag counts only when it is younger than the run that beats.
+		if (deps.startBeating) stopBeating = await deps.startBeating();
 		const record = opts.recordRun ?? true;
 		const save = async () => { if (!opts.quiet) await saveSchedule(deps.store, state); };
 		state.running = true;
-		state.lastAttemptAt = now;
+		state.lastAttemptAt = deps.now();
 		if (record) state.lastRunAt = now;
 		state.step = { index: 1, total: active.length, name: active[0].name };
 		await save();
@@ -226,7 +241,7 @@ export async function runSequence(
 			state.lastAttemptAt = deps.now();
 			await save();
 			try {
-				const message = await job.run();
+				const message = await runLimited(job.run);
 				out.ran.push({ id: job.id, ok: true, message });
 				lines.push(`${job.name}: ${message}`);
 			} catch (e) {
@@ -238,7 +253,7 @@ export async function runSequence(
 		if (opts.wakeJob && await takePendingWake(deps.store)) {
 			if (active.length > 0) await deps.sleep(JOB_PAUSE_MS);
 			try {
-				const message = await opts.wakeJob.run();
+				const message = await runLimited(opts.wakeJob.run);
 				out.ran.push({ id: opts.wakeJob.id, ok: true, message });
 				lines.push(`${opts.wakeJob.name}: ${message}`);
 			} catch (e) {
@@ -258,6 +273,7 @@ export async function runSequence(
 		if (!opts.quiet) await clearRunning(deps.store);
 		return out;
 	} finally {
+		stopBeating();
 		inFlight = false;
 		if (opts.quiet) runningCheck = null;
 		checkEnded();
@@ -280,9 +296,16 @@ const ago = (ms: number): string => {
 	return mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
 };
 
-/** A stored running flag counts only while fresh; a worker killed mid-run leaves a stale one. */
-export const isRunning = (s: Pick<ScheduleState, 'running' | 'lastAttemptAt'>, now: number): boolean =>
-	s.running && s.lastAttemptAt !== null && now - s.lastAttemptAt < STALE_RUN_MS;
+/**
+ * Pure: the run that set this flag is still going. A background that was stopped leaves its
+ * flag behind, so the flag counts only while a run gives signs of life, and only when that
+ * run is the one that set it.
+ */
+export const isRunning = (s: Pick<ScheduleState, 'running' | 'lastAttemptAt'>, beat: Beat | null, now: number): boolean =>
+	s.running && s.lastAttemptAt !== null && beat !== null && now - beat.at < BEAT_STALE_MS && s.lastAttemptAt >= beat.since;
+
+/** What Settings says about a run that did not get to its end. */
+export const CUT_OFF = 'Stopped before it finished. The next sync goes on from there.';
 
 /**
  * Pure: a message came from one of the clipper's own pages (settings, side
@@ -296,10 +319,11 @@ export function isOwnPageSender(sender: any, runtimeId: string, extensionBaseUrl
 }
 
 /** Pure: the one status line for the schedule. */
-export function describeScheduleStatus(s: ScheduleState, now: number): string {
-	if (isRunning(s, now) && s.step) {
+export function describeScheduleStatus(s: ScheduleState, beat: Beat | null, now: number): string {
+	if (isRunning(s, beat, now) && s.step) {
 		return `${s.step.index} of ${s.step.total}: ${s.step.name}`;
 	}
+	if (s.running) return CUT_OFF;
 	if (s.lastFinishedAt === null) return 'No sync yet.';
 	return `Last sync ${ago(now - s.lastFinishedAt)}${s.lastSummary ? `. ${s.lastSummary}` : ''}`;
 }

@@ -109,7 +109,6 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 	const service = source.service;
 	const state = await loadState(deps.store, service);
 	if (!state.enabled) return out;
-	// A press comes after the sequence lock, so a stored running flag is a dead run.
 	state.running = true;
 	state.lastAttemptAt = deps.now();
 	await saveState(deps.store, service, state);
@@ -269,6 +268,8 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 					state.knownIds.push(post.id);
 					(state.unfinished ??= []).push({ id: post.id, list: list.key, mode: firstRun ? 'first' : 'sync' });
 					recordedNow.add(`${list.key}\u0000${post.id}`);
+					// Now, not after the page: a run can be stopped between any two posts.
+					await saveState(deps.store, service, state);
 					looked++;
 					// The limit is for a first run and for Load older. A later sync sends every
 					// new post it finds: stopping early would leave a gap no run reads again.
@@ -278,7 +279,7 @@ export async function runListSync(deps: SyncDeps, source: ListSource, kind: List
 				const more = !stop && !capped && page.next !== null;
 				own = !isOlder && more ? { cursor: page.next as string, mode: firstRun ? 'first' : 'sync' } : null;
 				const owes = !isOlder && store();
-				if (taken || owes) await saveState(deps.store, service, state);
+				if (owes) await saveState(deps.store, service, state);
 				// Stopped inside a page at the limit: Load older reads this page again
 				// and the known ids skip what was sent.
 				const midPage = capped && used < page.posts.length;

@@ -25,6 +25,8 @@ export const IG_SEND_GAP_MS = 1000;
 export const IG_STOP_AFTER_KNOWN = 3;
 export const IG_MIN_INTERVAL_MS = 60 * 60 * 1000;
 export const IG_CREDIT_WARNING_OVER = 20;
+// Instagram's saved posts are one list.
+const IG_SAVED_LIST = 'saved';
 
 // 'scheduled': a run from the shared clipper schedule, whose own floor is one
 // hour between runs, so Instagram's per-service gate is not applied twice.
@@ -126,11 +128,7 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 	const out: InstagramRunResult = { sent: 0, username: null, stopped: null, message: null };
 	const state = await loadState(deps.store, 'instagram');
 	if (!state.enabled) return out;
-	// READ-345: a press (sync, older) comes only after the sequence lock, so no run
-	// is alive in this worker and a stored running flag is a dead run: ignore it
-	// for everyone. A scheduled run still honours it.
 	const manual = kind !== 'scheduled';
-	if (!manual && state.running && deps.now() - (state.lastAttemptAt ?? 0) < 15 * 60 * 1000) return out;
 	// Schedule after schedule: the shared floor already spaces runs an hour apart
 	// (Instagram's start drifts with the jobs before it). A press skips the hour
 	// gate for an admin only; any other press keeps it, and a scheduled run soon
@@ -171,8 +169,11 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 		if (!account.username || !account.csrf) return await finish('signed-out', 'Log in to Instagram in this browser');
 		out.username = account.username;
 
-		const known = new Set(state.knownIds);
-		const firstRun = state.lastSuccess === null && state.knownIds.length === 0 && state.olderCursor === null;
+		// Sent by runs that stopped before their end. They are known, but the posts below them
+		// may not be: they must not count toward the stop at 3 known posts.
+		const carried = new Set((state.unfinished ?? []).map((u) => u.id));
+		const known = new Set(state.knownIds.filter((id) => !carried.has(id)));
+		const firstRun = state.lastSuccess === null && known.size === 0 && state.olderCursor === null;
 		const isOlder = kind === 'older';
 		if (isOlder && state.olderExhausted) return await finish(null, 'No older saves left.');
 
@@ -185,7 +186,8 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 		// a known post shows up in the list, then no limit (3 known in a row stops).
 		let sawKnown = false;
 		const limit = () => (isOlder || firstRun ? IG_FIRST_RUN_POSTS : sawKnown ? Infinity : IG_NEW_LIST_POSTS);
-		let total = 0;
+		// The limit of a first read is for all of its runs together.
+		let total = !isOlder && firstRun ? carried.size : 0;
 		let knownRun = 0;
 		let first = true;
 		let firstSend = true;
@@ -210,6 +212,7 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 			const pageFound: SyncPost[] = [];
 			for (const p of page.posts) {
 				used++;
+				if (carried.has(p.id)) continue;
 				if (known.has(p.id)) {
 					sawKnown = true;
 					knownRun++;
@@ -223,7 +226,7 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 				if (total >= limit()) { capped = true; break; }
 			}
 
-			// READ-341: send this page now, so a run that is cut off keeps what it read.
+			// Each post is written down as it is sent: a run can be stopped between any two of them.
 			for (const post of pageFound) {
 				if (!firstSend) await deps.sleep(IG_SEND_GAP_MS);
 				firstSend = false;
@@ -232,8 +235,9 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 				if (!sent.ok) return await finish('error', sent.error || `Lazy Reader answered ${sent.status ?? 'nothing'}`);
 				out.sent++;
 				state.knownIds.push(post.id);
+				if (!isOlder) (state.unfinished ??= []).push({ id: post.id, list: IG_SAVED_LIST, mode: 'sync' });
+				await saveState(deps.store, 'instagram', state);
 			}
-			if (pageFound.length) await saveState(deps.store, 'instagram', state);
 
 			// Stopped inside a page at the limit: keep the cursor on this page, so
 			// Load older fetches it again and the known ids skip what was sent.
@@ -247,6 +251,8 @@ export async function runInstagramSync(deps: SyncDeps, kind: InstagramRunKind): 
 			state.olderCursor = cursor;
 			state.olderExhausted = exhausted;
 		}
+		// Load older reads other pages, so a sync that did not finish still has its own to go back to.
+		if (!isOlder) delete state.unfinished;
 		return await finish(null, null);
 	} catch (e) {
 		return await finish('error', e instanceof Error ? e.message : String(e));

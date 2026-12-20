@@ -5,7 +5,7 @@
 // or a background tab opened for the run and closed after it), with the page's
 // own cookies; nothing of the page is read and no cookie value passes through here.
 import browser from './browser-polyfill';
-import { waitForComplete } from './waiting-runner';
+import { normalWindow, waitForComplete } from './waiting-runner';
 import { withTimeout } from './with-timeout';
 
 export interface PageFetchInit {
@@ -40,12 +40,16 @@ async function tabFor(pageUrl: string, origin: string): Promise<number> {
 		await closePageFetchTab();
 	}
 	const open = await browser.tabs.query({ url: `${origin}/*` }).catch(() => []);
-	const ready = open.find((t) => typeof t.id === 'number' && t.status === 'complete' && !t.discarded);
+	// Not one of a private window: the reader is signed in there as nobody, or as someone else.
+	const ready = open.find((t) => typeof t.id === 'number' && !t.incognito && t.status === 'complete' && !t.discarded);
 	if (ready?.id !== undefined) {
 		held = { tabId: ready.id, origin, own: false };
 		return ready.id;
 	}
-	const made = await browser.tabs.create({ url: pageUrl, active: false });
+	// Named, because the browser has no window of its own choice when none was in front lately.
+	const windowId = await normalWindow();
+	if (windowId === null) throw new Error('No browser window is open to read in. The next sync tries again');
+	const made = await browser.tabs.create({ url: pageUrl, active: false, windowId });
 	if (typeof made.id !== 'number') throw new Error('Could not open a tab for the request');
 	held = { tabId: made.id, origin, own: true };
 	await waitForComplete(made.id);

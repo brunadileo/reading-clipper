@@ -9,6 +9,8 @@ import { isOwnPageSender } from './sync-schedule';
 import { readYouTubeTranscript } from './youtube-transcript';
 import { finishSupported } from './finish-support';
 import { contentToMarkdown, extractHtml, releaseHtmlReader } from './html-reader';
+import { stoppable } from './job-limit';
+import { limitedFetch, limitedFetchText } from './limited-fetch';
 import { withTimeout } from './with-timeout';
 import {
 	FINISH_ORIGINS, loadFinishState, ReadGivenUp, runFinisher, saveFinishState, MAX_HTML_BYTES,
@@ -40,7 +42,7 @@ const c = () => chrome as any;
 
 // --- primary method: worker fetch with the browser's own cookies ----------
 export async function fetchPage(url: string) {
-	const res = await fetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
+	const res = await limitedFetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
 	const type = res.headers.get('content-type') || '';
 	const isPage = /html|xml/i.test(type);
 	const isFile = res.ok && ((!!type && !isPage) || /^\s*attachment/i.test(res.headers.get('content-disposition') || ''));
@@ -190,10 +192,10 @@ const rememberPage = async (url: string) => {
 };
 
 /**
- * Firefox: the window a page can be read in with the reader's own sign-ins, so not a
- * private one. Left to itself, Firefox opens a tab in the window in front, private or not.
+ * The window a page can be read in with the reader's own sign-ins, so not a private one.
+ * Left to itself, Firefox opens a tab in the window in front, private or not.
  */
-async function normalWindow(): Promise<number | null> {
+export async function normalWindow(): Promise<number | null> {
 	const open = (await browser.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !w.incognito);
 	return (open.find((w) => w.focused) ?? open[0])?.id ?? null;
 }
@@ -380,11 +382,16 @@ async function readFeedInWindow(url: string, pressed: boolean): Promise<string |
 	});
 }
 
-export async function makeDeps(pressed = false): Promise<FinisherDeps> {
+const API_CALLS = ['list', 'provideText', 'markUnreadable', 'provideFeedText'] as const;
+const WAITS = ['fetchPage', 'readTranscript', 'extractHtml', 'openForExtraction', 'readFeedInWindow', 'sleep'] as const;
+
+/** `stop` is aborted when the run has used up its time: what it waits for then fails. */
+export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<FinisherDeps> {
 	const settings = await loadReadingSettings();
-	return {
+	const deps: FinisherDeps = {
 		store,
-		api: createWaitingApi(settings.captureUrl, settings.token),
+		stop,
+		api: stoppable(createWaitingApi(settings.captureUrl, settings.token, limitedFetchText), API_CALLS, stop),
 		hasToken: async () => !!(await loadReadingSettings()).token,
 		// Optional all-sites grant (store build). A missing grant skips the run quietly.
 		hasAccess: async () => {
@@ -392,7 +399,7 @@ export async function makeDeps(pressed = false): Promise<FinisherDeps> {
 		},
 		fetchPage,
 		// READ-38: transcripts for waiting YouTube items, read in the worker with credentials omit.
-		readTranscript: (videoId) => readYouTubeTranscript(fetch, videoId),
+		readTranscript: (videoId) => readYouTubeTranscript(limitedFetchText, videoId),
 		extractHtml,
 		hasWindow: async () => !inFirefox() || (await normalWindow()) !== null,
 		openForExtraction: (url) => openForExtraction(url, pressed),
@@ -401,17 +408,18 @@ export async function makeDeps(pressed = false): Promise<FinisherDeps> {
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
 	};
+	return stoppable(deps, WAITS, stop);
 }
 
-// One run at a time in this worker: the stored running flag alone lets two
-// triggers that arrive together both start (each reads it before either saves).
+// One run at a time. The sequence sees to that too, except for a run that went on after its
+// time was up (job-limit.ts).
 let inFlight: ReturnType<typeof runFinisher> | null = null;
-export async function runFinish(trigger: FinishTrigger) {
+export async function runFinish(trigger: FinishTrigger, stop: AbortSignal) {
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
 	inFlight = (async () => {
 		try {
 			if (inFirefox()) await closeLeftovers(false);
-			return await runFinisher(await makeDeps(trigger === 'now'), trigger);
+			return await runFinisher(await makeDeps(trigger === 'now', stop), trigger);
 		} finally {
 			await closeRunTab();
 			await releaseHtmlReader();

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { emptyState, type SyncPost } from './sync-core';
 import { LIST_FIRST_RUN_POSTS, SyncStop, checkListStatus, runListSync, titleFrom, type ListSource, type SyncList } from './sync-list';
 import { makeDeps, memoryStore } from './sync-test-helpers';
@@ -56,6 +56,19 @@ describe('runListSync', () => {
 		expect(sent).toEqual([]);
 		expect(list.cursors.length).toBe(10);
 		expect(store.data[KEY].cursors['folder:1']).toEqual({ older: '100', exhausted: false, started: true });
+	});
+
+	it('remembers each post as it is sent, so a run that is stopped goes on after the last one', async () => {
+		const all = ids(30);
+		const first = makeDeps({ route: () => undefined, store: enabled() });
+		const send = first.deps.send;
+		// The fifth post gets no answer any more, as when the background is gone.
+		first.deps.send = (...args) => (first.sent.length >= 4 ? new Promise(() => {}) : send(...args));
+		void runListSync(first.deps, source([listOf('saved', all)]), 'sync');
+		await vi.waitFor(() => expect(first.store.data[KEY].knownIds).toEqual(all.slice(0, 4)));
+		const { deps, sent } = makeDeps({ route: () => undefined, store: first.store });
+		await runListSync(deps, source([listOf('saved', all)]), 'sync');
+		expect(sent.map((s) => s.id)).toEqual(all.slice(4));
 	});
 
 	it('Load older continues from the stored place and marks the end', async () => {

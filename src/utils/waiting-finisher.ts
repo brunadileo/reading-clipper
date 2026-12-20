@@ -6,13 +6,13 @@
 import { checkFullText, isSafeFetchUrl, pickBestText } from './full-text-check';
 import { FEED_MAX_ROUNDS, feedTextFits } from './feed-read';
 import { fitReadingText } from './reading-sender';
-import type { ProvideResult, WaitingApi, WaitingCode, WaitingItem } from './waiting-api';
+import { CUT_OFF, isRunning, type Beat } from './sync-schedule';
+import { LIST_PAGE, SKIP_LIMIT, type ProvideResult, type WaitingApi, type WaitingCode, type WaitingItem } from './waiting-api';
 import { countWords, type SyncStore } from './sync-core';
 import type { TranscriptRead } from './youtube-sync';
 
 export const FINISH_KEY = 'finish:waiting';
 export const AUTO_MIN_GAP_MS = 10 * 60 * 1000;
-export const STALE_LOCK_MS = 15 * 60 * 1000;
 export const AUTO_LIMIT = 10;
 export const NOW_LIMIT = 20;
 export const MAX_ITEM_ATTEMPTS = 3;
@@ -21,6 +21,8 @@ export const ITEM_RETRY_MS = 60 * 60 * 1000;
 // The last try comes a day after the second failure, so a site that is down for an
 // evening, or a login that ran out, does not cost the save.
 export const LAST_TRY_AFTER_MS = 24 * 60 * 60 * 1000;
+// A save that is missing from an answer that could not have named it is remembered this long.
+export const FORGET_AFTER_MS = 8 * 24 * 60 * 60 * 1000;
 export const MAX_HTML_BYTES = 5_000_000;
 
 // READ-48: the store build asks for these sites at run time (optional host
@@ -45,34 +47,32 @@ export const TRANSCRIPT_PAUSE_MS = 60 * 60 * 1000;
 export interface FinishState {
 	// null = default: on once a token is set.
 	enabled: boolean | null;
+	// For Settings. Holds nothing back: a run that died leaves it on.
 	running: boolean;
 	// The last sign of life of every run but the 5 minute check. The gap between
 	// automatic runs is counted from here.
 	lastAttemptAt: number | null;
-	// The lock of the 5 minute check: its last sign of life, null when none runs. Kept
-	// apart from running and lastAttemptAt for two reasons. A time that is never 10
-	// minutes old would refuse every scheduled run, and followed feeds, which only that
-	// run asks for, would never be read again. And Settings tells about those runs: a
-	// check that found nothing must not replace the result of one that did something.
-	checkAliveAt: number | null;
-	// When the 5 minute check last finished a save. The only thing Settings tells about it.
+	// The 5 minute check: when the last one ended, what came of it, and when one last
+	// finished a save. Kept apart from the runs above for two reasons. A time that is never
+	// 10 minutes old would refuse every scheduled run, and followed feeds, which only that
+	// run asks for, would never be read again. And Settings tells about both: a check that
+	// found nothing must not replace the result of a run that did something.
+	lastCheckAt: number | null;
+	lastCheckResult: string | null;
 	checkFinishedAt: number | null;
-	// The last check was turned away because of the token. Only a person can fix that, so Settings says it.
-	checkRefused: boolean;
 	// When a run last gave up on YouTube transcripts because YouTube refused them or did not answer.
 	transcriptsOffAt: number | null;
 	lastRunAt: number | null;
 	lastResult: string | null;
 	lastError: string | null;
-	// itemId -> failed attempts, pruned to the ids the last listWaiting returned.
+	// itemId -> failed attempts. What is forgotten, and when: stillKnown, below.
 	attempts: Record<string, number>;
 	// itemId -> transcript reads that got no definite answer (timeouts, 5xx, empty body).
 	// SOFT_MISSES_PER_ATTEMPT of them cost one attempt, so a video that never answers
 	// clearly still leaves the list in the end. Optional: older saved states lack it.
 	softMisses?: Record<string, number>;
-	// itemId -> when an automatic run last tried it, pruned like attempts.
+	// itemId -> when a run last tried it, forgotten like attempts.
 	triedAt: Record<string, number>;
-	waitingCount: number | null;
 }
 
 const SOFT_MISSES_PER_ATTEMPT = 3;
@@ -81,9 +81,9 @@ export const emptyFinishState = (): FinishState => ({
 	enabled: null,
 	running: false,
 	lastAttemptAt: null,
-	checkAliveAt: null,
+	lastCheckAt: null,
+	lastCheckResult: null,
 	checkFinishedAt: null,
-	checkRefused: false,
 	transcriptsOffAt: null,
 	lastRunAt: null,
 	lastResult: null,
@@ -91,7 +91,6 @@ export const emptyFinishState = (): FinishState => ({
 	attempts: {},
 	softMisses: {},
 	triedAt: {},
-	waitingCount: null,
 });
 
 export async function loadFinishState(store: SyncStore): Promise<FinishState> {
@@ -123,6 +122,8 @@ export class ReadGivenUp extends Error {}
 
 export interface FinisherDeps {
 	store: SyncStore;
+	// Aborted when the run has used up its time. What it waits for then fails, which says nothing about a save.
+	stop?: AbortSignal;
 	api: WaitingApi;
 	// True when a LazyReader token is saved.
 	hasToken: () => Promise<boolean>;
@@ -173,18 +174,11 @@ export function isEnabled(state: FinishState, hasToken: boolean): boolean {
 	return state.enabled ?? hasToken;
 }
 
-// A run that died leaves its lock behind, so a lock counts only while it is fresh.
-const isFresh = (at: number | null, now: number): boolean => at !== null && now - at < STALE_LOCK_MS;
-
-/** Pure: a run that Settings tells about is going (every run but the 5 minute check). */
-const isFinishing = (s: FinishState, now: number): boolean => s.running && isFresh(s.lastAttemptAt, now);
-
 /** Pure: should a run start now? */
 export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: boolean, now: number, hasAccess = true): FinishResult['skipped'] {
 	if (!hasToken) return 'no-token';
 	if (!hasAccess) return 'no-access';
 	if (trigger !== 'now' && !isEnabled(state, hasToken)) return 'disabled';
-	if (isFinishing(state, now) || isFresh(state.checkAliveAt, now)) return 'busy';
 	// A push wake or its rerun has no gap: the 20 s collect pause and the hourly per-item rule hold it back.
 	// The 5 minute check has none either: its own timer spaces it, and the per-item rule holds.
 	if (trigger !== 'now' && trigger !== 'wake-rerun' && trigger !== 'push' && trigger !== 'poll') {
@@ -196,23 +190,37 @@ export function shouldRun(trigger: FinishTrigger, state: FinishState, hasToken: 
 /** Pure: how long automatic runs leave an item alone after a try, by the failures it has so far. */
 export const retryAfterMs = (failures: number): number => (failures === MAX_ITEM_ATTEMPTS - 1 ? LAST_TRY_AFTER_MS : ITEM_RETRY_MS);
 
-/** Pure: which attempts survive a fresh listWaiting. */
-export function pruneAttempts<T>(attempts: Record<string, T>, items: WaitingItem[]): Record<string, T> {
-	const ids = new Set(items.map((i) => i.id));
-	const out: Record<string, T> = {};
-	for (const [id, n] of Object.entries(attempts)) if (ids.has(id)) out[id] = n;
-	return out;
+/** Pure: the saves an automatic run leaves alone for now, the one that has rested longest first. */
+export function restingSaves(state: FinishState, now: number): string[] {
+	return Object.entries(state.triedAt)
+		.filter(([id, at]) => now - at < retryAfterMs(state.attempts[id] ?? 0))
+		.sort(([, a], [, b]) => a - b)
+		.map(([id]) => id);
 }
 
 /**
- * Pure: the tries to remember after the 5 minute check. Its list has no feeds, so an
- * id that is missing may be a feed tried minutes ago; forgetting that try would let
- * a push read the feed again within the hour. Older tries hold nothing back and go.
+ * Pure: whether what is known about a save is kept after an answer of the server.
+ * - A save in the answer still waits.
+ * - A try of the last hour is kept whatever the answer says: the save may be a feed, which
+ *   the 5 minute check does not ask for, or come back to the list minutes after it left.
+ * - One that was left out on request, or that had no place in a full answer, may still wait.
+ *   It is forgotten after 8 days. Forgetting it sooner would start its count of tries again,
+ *   and it would never be given up.
+ * - Any other save that is missing waits no more.
  */
-export function pruneTriesAfterPoll(triedAt: Record<string, number>, items: WaitingItem[], now: number): Record<string, number> {
-	const recent = Object.entries(triedAt).filter(([, at]) => now - at < ITEM_RETRY_MS);
-	return { ...pruneAttempts(triedAt, items), ...Object.fromEntries(recent) };
+export function stillKnown(items: WaitingItem[], skipped: readonly string[], triedAt: Record<string, number>, now: number): (id: string) => boolean {
+	const listed = new Set(items.map((i) => i.id));
+	const leftOut = new Set(skipped);
+	const full = items.filter((i) => i.code !== 'needs_feed').length >= LIST_PAGE;
+	return (id) => {
+		if (listed.has(id)) return true;
+		const age = now - (triedAt[id] ?? 0);
+		return age < ITEM_RETRY_MS || ((full || leftOut.has(id)) && age < FORGET_AFTER_MS);
+	};
 }
+
+const keepOnly = <T>(entries: Record<string, T>, keep: (id: string) => boolean): Record<string, T> =>
+	Object.fromEntries(Object.entries(entries).filter(([id]) => keep(id)));
 
 const TOKEN_REFUSED = 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.';
 
@@ -338,10 +346,8 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	if (result.skipped) return result;
 
 	const poll = trigger === 'poll';
-	const signOfLife = () => {
-		if (poll) state.checkAliveAt = deps.now();
-		else state.lastAttemptAt = deps.now();
-	};
+	const signOfLife = () => { if (!poll) state.lastAttemptAt = deps.now(); };
+	const endIfStopped = () => { if (deps.stop?.aborted) throw deps.stop.reason; };
 	// The switch may be flipped in Settings while a run holds its copy of the state: the stored one wins.
 	const save = async () => {
 		state.enabled = (await loadFinishState(deps.store)).enabled;
@@ -353,16 +359,17 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	await save();
 
 	const limit = trigger === 'now' ? NOW_LIMIT : AUTO_LIMIT;
+	let problem = '';
 	try {
-		const listed = await deps.api.list({ ...(poll ? { codes: POLL_CODES } : {}), ...(trigger === 'now' ? { manual: true } : {}) });
+		// The server names the oldest saves, a page at most, so saves that rest would take the places of newer ones.
+		const skip = trigger === 'now' ? [] : restingSaves(state, deps.now()).slice(0, SKIP_LIMIT);
+		const listed = await deps.api.list({ ...(poll ? { codes: POLL_CODES } : {}), ...(trigger === 'now' ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
 		guard(listed);
 		if (!listed.ok) throw new StopRun('error', listed.error || 'Could not read the waiting list');
-		state.attempts = pruneAttempts(state.attempts, listed.items);
-		state.softMisses = pruneAttempts(state.softMisses ?? {}, listed.items);
-		state.triedAt = poll
-			? pruneTriesAfterPoll(state.triedAt ?? {}, listed.items, deps.now())
-			: pruneAttempts(state.triedAt ?? {}, listed.items);
-		if (!poll) state.waitingCount = listed.items.length;
+		const keep = stillKnown(listed.items, skip, state.triedAt, deps.now());
+		state.attempts = keepOnly(state.attempts, keep);
+		state.softMisses = keepOnly(state.softMisses ?? {}, keep);
+		state.triedAt = keepOnly(state.triedAt, keep);
 		await save();
 
 		const settle = async (id: string, r: ProvideResult): Promise<void> => {
@@ -390,15 +397,17 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		let transcriptsOff = false;
 		const stopTranscripts = () => { transcriptsOff = true; state.transcriptsOffAt = deps.now(); };
 		let unclearInRow = 0;
+		// Written down before the read: a background that is stopped during it must not read the same save again minutes later.
+		const markTried = async (id: string) => { state.triedAt[id] = deps.now(); await save(); };
 		for (const item of todo) {
 			if (!first) await deps.sleep(jitter(deps, 2000, 4000));
 			first = false;
-			// Heartbeat: a long run keeps its lock fresh (stale after 15 min).
+			endIfStopped();
 			signOfLife();
 
 			// READ-414: a followed site's feed. Before the transcript branch; never touches attempts or markUnreadable.
 			if (item.code === 'needs_feed') {
-				state.triedAt[item.id] = deps.now();
+				await markTried(item.id);
 				if (await readFeed(deps, item)) result.finished++; else result.retryLater++;
 				await save();
 				continue;
@@ -410,7 +419,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				let giveUp = (state.attempts[item.id] ?? 0) >= MAX_ITEM_ATTEMPTS;
 				// Not this item's fault: no attempt counted and not marked as tried, so the next run reads it.
 				if (!giveUp && transcriptsOff) continue;
-				state.triedAt[item.id] = deps.now();
+				await markTried(item.id);
 				if (!giveUp) {
 					const videoId = youtubeVideoId(item.url);
 					let text: string | null = null;
@@ -428,6 +437,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 						} catch {
 							definite = false;
 						}
+						endIfStopped();
 						// Two unclear answers in a row look like an outage: stop reading for this run.
 						// One alone may be this video, so the next item still gets its read.
 						if (definite || text) unclearInRow = 0;
@@ -460,7 +470,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				await save();
 				continue;
 			}
-			state.triedAt[item.id] = deps.now();
+			await markTried(item.id);
 
 			// A link we must not open is given up on without a fetch.
 			if (!isSafeFetchUrl(item.url) || (state.attempts[item.id] ?? 0) >= MAX_ITEM_ATTEMPTS) {
@@ -480,6 +490,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				await save();
 				continue;
 			}
+			endIfStopped();
 			const { text, title, pageHtml } = page;
 			if (!text || countWords(text) === 0) {
 				state.attempts[item.id] = (state.attempts[item.id] ?? 0) + 1;
@@ -498,16 +509,16 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 			await save();
 		}
 		if (!poll) state.lastError = null;
-		state.checkRefused = false;
 	} catch (e) {
 		const stop = e instanceof StopRun ? e : new StopRun('error', e instanceof Error ? e.message : String(e));
 		result.stopped = stop.reason;
+		problem = stop.message;
 		if (!poll) state.lastError = stop.message;
-		state.checkRefused = poll && stop.reason === 'token';
 	}
 	if (poll) {
-		state.checkAliveAt = null;
-		if (result.finished > 0) state.checkFinishedAt = deps.now();
+		state.lastCheckAt = deps.now();
+		state.lastCheckResult = checkResult(result, problem);
+		if (result.finished > 0) state.checkFinishedAt = state.lastCheckAt;
 		await save();
 		return result;
 	}
@@ -518,31 +529,44 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	return result;
 }
 
+/** Pure: what a 5 minute check did, in a few words. */
+function checkResult(r: FinishResult, problem: string): string {
+	const did = [
+		r.finished ? `${r.finished} finished` : '',
+		r.membersOnly ? `${r.membersOnly} members only` : '',
+		r.unreadable ? `${r.unreadable} could not be opened` : '',
+		r.retryLater ? `${r.retryLater} not readable yet` : '',
+	].filter(Boolean).join(', ');
+	if (problem) return `${did ? `${did}, then it ` : ''}failed. ${problem}`;
+	return did || 'nothing to read';
+}
+
 /** Pure: the finisher is meant to run (on by default or switched on) but the all-sites grant is missing. */
 export function finishNeedsAccess(s: FinishState, hasToken: boolean, hasAccess: boolean): boolean {
 	return hasToken && isEnabled(s, hasToken) && !hasAccess;
 }
 
-/** Pure: the status line for the settings page. */
-export function describeFinishStatus(s: FinishState, hasToken: boolean, now: number, hasAccess = true): string {
-	const line = finishStatusLine(s, hasToken, now, hasAccess);
-	return line.charAt(0).toUpperCase() + line.slice(1);
-}
-
-function finishStatusLine(s: FinishState, hasToken: boolean, now: number, hasAccess: boolean): string {
+/**
+ * Pure: the line in Settings about the runs that come with a sync. The 5 minute check has a
+ * line of its own (describeCheck), so this one says which runs it is about.
+ */
+export function describeFinishStatus(s: FinishState, hasToken: boolean, beat: Beat | null, now: number, hasAccess = true): string {
 	if (!hasToken) return 'Connect to Lazy Reader first (see Connection).';
 	if (!hasAccess) return 'Off until you allow access to the sites you save from.';
 	if (!isEnabled(s, hasToken)) return 'Off';
-	if (isFinishing(s, now)) return 'Finishing...';
-	if (s.checkRefused) return `last check failed: ${TOKEN_REFUSED}`;
-	// Only a check that finished something since the last run has news.
-	const checked = s.checkFinishedAt !== null && s.checkFinishedAt > (s.lastRunAt ?? 0) ? `finished a save ${ago(now - s.checkFinishedAt)}` : '';
-	if (s.lastRunAt === null && checked) return checked;
-	const waiting = s.waitingCount === null ? '' : `${s.waitingCount} waiting, `;
-	const since = checked ? `. The 5 minute check ${checked}` : '';
-	if (s.lastError) return `${waiting}last run failed: ${s.lastError}${since}`;
-	if (s.lastRunAt === null) return `${waiting}no run yet`;
-	return `${waiting}last run ${ago(now - s.lastRunAt)}${s.lastResult ? ` (${s.lastResult})` : ''}${since}`;
+	if (isRunning(s, beat, now)) return 'Finishing...';
+	if (s.running) return CUT_OFF;
+	if (s.lastError) return `The last sync could not finish articles: ${s.lastError}`;
+	if (s.lastRunAt === null) return 'Not part of a sync yet';
+	return `Last sync ${ago(now - s.lastRunAt)}${s.lastResult ? ` (${s.lastResult})` : ''}`;
+}
+
+/** Pure: the line in Settings about the 5 minute check. Empty while the switch is off. */
+export function describeCheck(s: FinishState, on: boolean, now: number): string {
+	if (!on) return '';
+	if (s.lastCheckAt === null) return 'No 5 minute check yet';
+	const finished = s.checkFinishedAt !== null && s.checkFinishedAt !== s.lastCheckAt ? `. A check last finished a save ${ago(now - s.checkFinishedAt)}` : '';
+	return `Last 5 minute check ${ago(now - s.lastCheckAt)}: ${s.lastCheckResult}${finished}`;
 }
 
 function ago(ms: number): string {

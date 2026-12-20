@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { JOB_GRACE_MS, JOB_LIMIT_MS } from './job-limit';
 import { memoryStore } from './sync-test-helpers';
 import {
 	intervalMinutes, isDue, isOwnPageSender, isRunning, manualOnly, nextDueAt, loadSchedule, saveSchedule, runSequence, describeScheduleStatus,
-	JOB_ORDER, JOB_PAUSE_MS, PENDING_WAKE_KEY, SCHEDULE_KEY, markPendingWake, STALE_RUN_MS, FREQUENCY_LABELS, DEFAULT_FREQUENCY, type SyncJob, type SyncFrequency,
+	JOB_ORDER, JOB_PAUSE_MS, PENDING_WAKE_KEY, SCHEDULE_KEY, markPendingWake, BEAT_KEY, BEAT_STALE_MS, CUT_OFF, loadBeat, FREQUENCY_LABELS, DEFAULT_FREQUENCY, type SyncJob, type SyncFrequency,
 } from './sync-schedule';
 
 const HOUR = 3_600_000;
@@ -11,8 +12,16 @@ function harness(initial: Record<string, any> = {}) {
 	const store = memoryStore(initial);
 	let t = 10_000_000;
 	const sleeps: number[] = [];
-	const deps = { store, now: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; } };
-	return { store, deps, sleeps, advance: (ms: number) => { t += ms; }, now: () => t };
+	const beats: string[] = [];
+	const deps = {
+		store, now: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; },
+		startBeating: async () => {
+			beats.push('start');
+			await store.set(BEAT_KEY, { since: t, at: t });
+			return () => { beats.push('stop'); };
+		},
+	};
+	return { store, deps, sleeps, beats, status: async () => describeScheduleStatus(await loadSchedule(store), await loadBeat(store), t), advance: (ms: number) => { t += ms; }, now: () => t };
 }
 
 function job(id: string, log: string[], over: Partial<SyncJob> & { fail?: boolean } = {}): SyncJob {
@@ -119,7 +128,7 @@ describe('sequence', () => {
 		const log: string[] = [];
 		const steps: string[] = [];
 		const watch = (id: string): SyncJob => job(id, log, {
-			run: async () => { steps.push(describeScheduleStatus(await loadSchedule(h.store), h.now())); log.push(id); return 'ok'; },
+			run: async () => { steps.push(await h.status()); log.push(id); return 'ok'; },
 		});
 		const off = job('substack', log, { enabled: async () => false });
 		await runSequence([watch('finish'), off, watch('instagram')], h.deps, 'now');
@@ -148,7 +157,7 @@ describe('five jobs with Medium and YouTube (READ-38, READ-36)', () => {
 			name: names[id],
 			run: over[id]?.fail
 				? async () => { log.push(`fail:${id}`); throw new Error('refused'); }
-				: async () => { steps.push(describeScheduleStatus(await loadSchedule(h.store), h.now())); log.push(id); return 'ok'; },
+				: async () => { steps.push(await h.status()); log.push(id); return 'ok'; },
 		}));
 
 	it('runs Medium before finish, then YouTube, then the social networks', () => {
@@ -258,19 +267,10 @@ describe('lock', () => {
 		expect([a.skipped, b.skipped]).toContain(null);
 		expect(log).toEqual(['start:x', 'end:x']);
 	});
-	it('a stored running flag blocks a scheduled trigger, until it is stale', async () => {
-		const h = harness();
-		await saveSchedule(h.store, { ...(await loadSchedule(h.store)), running: true, lastAttemptAt: h.now() - 60_000 });
-		const log: string[] = [];
-		expect((await runSequence([job('x', log)], h.deps, 'alarm')).skipped).toBe('busy');
-		expect((await runSequence([job('x', log)], h.deps, 'finish-push')).skipped).toBe('busy');
-		await saveSchedule(h.store, { ...(await loadSchedule(h.store)), running: true, lastAttemptAt: h.now() - STALE_RUN_MS - 1 });
-		expect((await runSequence([job('x', log)], h.deps, 'alarm')).skipped).not.toBe('busy');
-	});
-	it('a press ignores a fresh stored running flag left by a dead run (READ-345)', async () => {
-		for (const trigger of ['now', 'older', 'finish-now'] as const) {
+	it('a running flag left by a run that died seconds ago holds no trigger back', async () => {
+		for (const trigger of ['now', 'older', 'finish-now', 'finish-push', 'alarm', 'startup', 'idle'] as const) {
 			const h = harness();
-			await saveSchedule(h.store, { ...(await loadSchedule(h.store)), running: true, lastAttemptAt: h.now() - 60_000 });
+			await saveSchedule(h.store, { ...(await loadSchedule(h.store)), running: true, lastAttemptAt: h.now() - 5000 });
 			const log: string[] = [];
 			const res = await runSequence([job('x', log)], h.deps, trigger);
 			expect(res.skipped).toBeNull();
@@ -297,18 +297,25 @@ describe('lock', () => {
 describe('status line', () => {
 	it('shows the running step, then the last result and time', () => {
 		const base = { frequency: 'hourly' as const, lastRunAt: 0, running: true, lastAttemptAt: 1000, step: { index: 2, total: 3, name: 'Substack' }, lastFinishedAt: null, lastSummary: null };
-		expect(describeScheduleStatus(base, 2000)).toBe('2 of 3: Substack');
+		const beat = { since: 1000, at: 1500 };
+		expect(describeScheduleStatus(base, beat, 2000)).toBe('2 of 3: Substack');
 		const done = { ...base, running: false, step: null, lastFinishedAt: 0, lastSummary: 'Substack: 2 saved' };
-		expect(describeScheduleStatus(done, 5 * 60_000)).toBe('Last sync 5 min ago. Substack: 2 saved');
-		expect(describeScheduleStatus({ ...done, lastFinishedAt: null, lastSummary: null }, 0)).toBe('No sync yet.');
+		expect(describeScheduleStatus(done, beat, 5 * 60_000)).toBe('Last sync 5 min ago. Substack: 2 saved');
+		expect(describeScheduleStatus({ ...done, lastFinishedAt: null, lastSummary: null }, null, 0)).toBe('No sync yet.');
+		expect(describeScheduleStatus(base, beat, beat.at + BEAT_STALE_MS)).toBe(CUT_OFF);
 	});
 });
 
 describe('stale lock and senders', () => {
-	it('a running flag older than the stale limit no longer counts as running', () => {
-		expect(isRunning({ running: true, lastAttemptAt: 0 }, STALE_RUN_MS - 1)).toBe(true);
-		expect(isRunning({ running: true, lastAttemptAt: 0 }, STALE_RUN_MS)).toBe(false);
-		expect(isRunning({ running: false, lastAttemptAt: 0 }, 1)).toBe(false);
+	it('a running flag counts while the run that set it gives signs of life', () => {
+		const beat = { since: 100, at: 50_000 };
+		const set = { running: true, lastAttemptAt: 100 };
+		expect(isRunning(set, beat, 50_000 + BEAT_STALE_MS - 1)).toBe(true);
+		expect(isRunning(set, beat, 50_000 + BEAT_STALE_MS)).toBe(false);
+		expect(isRunning(set, null, 50_000)).toBe(false);
+		expect(isRunning({ ...set, running: false }, beat, 50_000)).toBe(false);
+		// Set by an earlier run that died; another one is going now.
+		expect(isRunning({ ...set, lastAttemptAt: 99 }, beat, 50_000)).toBe(false);
 	});
 	it('the settings page in a tab is our own page; content scripts and other extensions are not', () => {
 		const base = 'chrome-extension://abc/';
@@ -376,6 +383,13 @@ describe('a quiet run (the 5 minute check)', () => {
 		expect(r.ran).toEqual([{ id: 'finish', ok: true, message: 'ok' }]);
 		expect(h.store.data[SCHEDULE_KEY]).toEqual(failedSync);
 	});
+	it('runs right after a sync that died, and does not make that one look alive', async () => {
+		const h = harness({ [SCHEDULE_KEY]: { ...failedSync, running: true, lastAttemptAt: 10_000_000 - 1000, step: { index: 2, total: 6, name: 'Instagram' } } });
+		let during = '';
+		const check = job('finish', [], { run: async () => { during = await h.status(); return 'ok'; } });
+		expect((await runSequence([check], h.deps, 'poll', { quiet: true })).skipped).toBeNull();
+		expect(during).toBe(CUT_OFF);
+	});
 	it('runs under "Only when I press Sync now" too', async () => {
 		const h = harness({ [SCHEDULE_KEY]: { ...failedSync, frequency: 'manual' } });
 		const log: string[] = [];
@@ -401,7 +415,7 @@ describe('a quiet run (the 5 minute check)', () => {
 			const pressed = runSequence([job('sync', log)], h.deps, press);
 			await settled();
 			expect(log).toEqual(['check']);
-			expect(describeScheduleStatus(h.store.data[SCHEDULE_KEY], h.now())).toBe('1 of 1: Finish waiting articles');
+			expect(await h.status()).toBe('1 of 1: Finish waiting articles');
 			check.end();
 			expect((await pressed).ran).toEqual([{ id: 'sync', ok: true, message: 'ok' }]);
 			expect(log).toEqual(['check', 'start:sync', 'end:sync']);
@@ -446,5 +460,50 @@ describe('a quiet run (the 5 minute check)', () => {
 		await runSequence([sync], h.deps, 'now');
 		expect(during).toBe('busy');
 		expect(log).toEqual(['check']);
+	});
+});
+
+describe('signs of life', () => {
+	it('start before the first job and end with the run, whoever started it and however it ends', async () => {
+		for (const trigger of ['now', 'alarm', 'poll'] as const) {
+			for (const fail of [false, true]) {
+				const h = harness();
+				let during: string[] = [];
+				const watch = job('a', [], { run: async () => { during = [...h.beats]; if (fail) throw new Error('broke'); return 'ok'; } });
+				await runSequence([watch], h.deps, trigger, { quiet: trigger === 'poll' });
+				expect([trigger, during]).toEqual([trigger, ['start']]);
+				expect(h.beats).toEqual(['start', 'stop']);
+			}
+		}
+	});
+	it('a trigger that has nothing to run gives none', async () => {
+		const h = harness();
+		await runSequence([job('a', [], { enabled: async () => false })], h.deps, 'now');
+		expect(h.beats).toEqual([]);
+	});
+});
+
+describe('a job that hangs', () => {
+	beforeEach(() => { vi.useFakeTimers(); });
+	afterEach(() => { vi.useRealTimers(); });
+	it('is told to stop at the limit, and the next job runs', async () => {
+		const h = harness();
+		const log: string[] = [];
+		const hung = job('hung', log, { run: (stop) => new Promise((_, reject) => { stop.addEventListener('abort', () => reject(stop.reason)); }) });
+		const run = runSequence([hung, job('next', log)], h.deps, 'alarm');
+		await vi.advanceTimersByTimeAsync(JOB_LIMIT_MS - 1);
+		expect(log).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect((await run).ran).toEqual([{ id: 'hung', ok: false, message: expect.stringContaining('20 minutes') }, { id: 'next', ok: true, message: 'ok' }]);
+	});
+	it('one that does not stop either is left behind, and the lock is free again', async () => {
+		const h = harness();
+		const log: string[] = [];
+		const run = runSequence([job('deaf', log, { run: () => new Promise(() => {}) }), job('next', log)], h.deps, 'now');
+		await vi.advanceTimersByTimeAsync(JOB_LIMIT_MS + JOB_GRACE_MS);
+		await run;
+		expect(log).toEqual(['start:next', 'end:next']);
+		expect(h.beats).toEqual(['start', 'stop']);
+		expect((await runSequence([job('check', log)], h.deps, 'poll', { quiet: true })).skipped).toBeNull();
 	});
 });
