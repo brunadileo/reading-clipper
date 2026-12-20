@@ -2,7 +2,7 @@
 // READ-37 Substack, READ-39 Instagram and the waiting-article finisher).
 // Runs in the background worker only. The rules live in sync-schedule.ts,
 // substack-sync.ts, instagram-sync.ts and waiting-finisher.ts; this file
-// connects them to chrome.storage.local, ONE chrome.alarm and the idle event.
+// connects them to chrome.storage.local, the alarms and the idle event.
 import browser from './browser-polyfill';
 import { buildReadingCaptureBody, postCapture } from './reading-sender';
 import { loadReadingSettings } from './storage-utils';
@@ -22,7 +22,8 @@ import { runThreadsSync } from './threads-sync';
 import { runLinkedinSync } from './linkedin-sync';
 import { runTiktokSync } from './tiktok-sync';
 import type { ListRunKind, ListRunResult } from './sync-list';
-import { finishSupported, ownPageSender, runFinish, trustedSender } from './waiting-runner';
+import { finishSupported } from './finish-support';
+import { ownPageSender, runFinish, trustedSender } from './waiting-runner';
 import { IS_STORE_BUILD } from './store-build';
 import { isEnabled, loadFinishState } from './waiting-finisher';
 import {
@@ -34,6 +35,12 @@ export const SYNC_ALARM = 'clipper-sync';
 // Alarms from before choice 26, cleared on start so nothing runs on its own.
 const OLD_ALARMS = ['substack-sync', 'finish-waiting'];
 export const IDLE_INTERVAL_SECONDS = 15 * 60;
+// The check for waiting saves has its own alarm, so a save does not wait for the
+// next sync, and it keeps running under "Only when I press Sync now".
+export const POLL_ALARM = 'waiting-saves-check';
+export const POLL_MINUTES = 5;
+// A sync that came due while another run held the lock tries again this much later.
+const BUSY_RETRY_MINUTES = 1;
 
 const store = {
 	async get(key: string) {
@@ -266,7 +273,27 @@ export async function scheduleAlarm(force: boolean, fullInterval = false): Promi
 export async function runAll(trigger: SequenceTrigger) {
 	const result = await runSequence(buildJobs(trigger === 'now'), sequenceDeps, trigger, { wakeJob: wakeJob() });
 	if (result.skipped !== 'busy') await scheduleAlarm(true, result.skipped === 'nothing-to-run');
+	// The alarm fires once and is used up now. Without a new one, a sync that came due during another run is lost.
+	else if (trigger === 'alarm') alarms()?.create(SYNC_ALARM, { delayInMinutes: BUSY_RETRY_MINUTES });
 	return result;
+}
+
+/** Creates the check's alarm when it is missing. Making it again on every start would restart its 5 minutes each time. */
+async function ensurePollAlarm(): Promise<void> {
+	const api = alarms();
+	if (!api || !finishSupported() || (await api.get(POLL_ALARM))) return;
+	api.create(POLL_ALARM, { periodInMinutes: POLL_MINUTES });
+}
+
+/**
+ * The 5 minute check: finish waiting saves, under the same lock as every sync. It
+ * always asks, also when nothing waited last time: the answer is the only way to
+ * learn that something does. The finisher's own switch turns it off.
+ */
+export function runPoll() {
+	const job = buildJobs(false).find((j) => j.id === 'finish')!;
+	job.run = async () => finishLine(await runFinish('poll'));
+	return runSequence([job], sequenceDeps, 'poll', { recordRun: false, quiet: true, wakeJob: wakeJob() });
 }
 
 /** Pure: the syncRun message the row Sync buttons send. All four services are accepted. */
@@ -330,19 +357,20 @@ export function initSyncRunner(): void {
 	for (const name of OLD_ALARMS) void api?.clear(name);
 	void closeLeftoverMediumWindow();
 	void scheduleAlarm(false);
+	void ensurePollAlarm();
+	// Every listener below gives its promise back to the browser: Firefox keeps the background
+	// page until it settles, where it could otherwise stop it mid-run. Chrome ignores it.
 	api?.onAlarm.addListener((alarm: { name: string }) => {
-		if (alarm.name === SYNC_ALARM) void runAll('alarm');
+		if (alarm.name === SYNC_ALARM) return runAll('alarm');
+		if (alarm.name === POLL_ALARM) return runPoll();
+		return undefined;
 	});
 	// Catch-up: Chrome was closed when a run came due. runSequence ignores the
 	// trigger unless a full interval has passed since the last run started.
 	const idle = typeof chrome !== 'undefined' ? (chrome as any).idle : undefined;
 	idle?.setDetectionInterval?.(IDLE_INTERVAL_SECONDS);
-	idle?.onStateChanged?.addListener((state: string) => {
-		if (state === 'active') void runAll('idle');
-	});
-	browser.runtime.onStartup?.addListener(() => {
-		void scheduleAlarm(false).then(() => runAll('startup'));
-	});
+	idle?.onStateChanged?.addListener((state: string) => (state === 'active' ? runAll('idle') : undefined));
+	browser.runtime.onStartup?.addListener(() => scheduleAlarm(false).then(() => runAll('startup')) as Promise<any>);
 	browser.runtime.onInstalled.addListener(() => {
 		// force: loadSchedule may just have moved Twice a day to Every hour (READ-247), so the old 12 h alarm must go.
 		void scheduleAlarm(true);

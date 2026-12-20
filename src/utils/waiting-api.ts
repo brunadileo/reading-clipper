@@ -1,6 +1,6 @@
 // READ-181: the two LazyReader calls the finisher makes. Kept in one small
 // file so the shapes are easy to adjust (the server side is built in parallel).
-//   POST {base}/listWaiting  x-reader-token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'] } -> { items: [{ id, url, title, created_at, code }] }
+//   POST {base}/listWaiting  x-reader-token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'], manual?: true } -> { items: [{ id, url, title, created_at, code }] }
 //        code is 'needs_text' (an article) 'needs_transcript' (a YouTube video, READ-38) or
 //        'needs_feed' (READ-414, a followed site's feed the server cannot open);
 //        a server that predates it sends no code, read as 'needs_text'.
@@ -20,12 +20,22 @@ import { isTransientSend } from './sync-core';
 
 export type WaitingCode = 'needs_text' | 'needs_transcript' | 'needs_feed';
 
+const ALL_CODES: readonly WaitingCode[] = ['needs_text', 'needs_transcript', 'needs_feed'];
+
 export interface WaitingItem {
 	id: string;
 	url: string;
 	title: string;
 	created_at?: string;
 	code: WaitingCode;
+}
+
+export interface ListRequest {
+	// What to ask for. Without it, everything.
+	codes?: readonly WaitingCode[];
+	// Someone pressed a button. The server tells people whether a browser finishes
+	// their waiting saves by itself, and a press says nothing about that.
+	manual?: boolean;
 }
 
 export interface ListResult {
@@ -45,7 +55,7 @@ export interface ProvideResult {
 }
 
 export interface WaitingApi {
-	list(): Promise<ListResult>;
+	list(ask?: ListRequest): Promise<ListResult>;
 	// READ-600: html is the page the text was read from (page-html.ts), kept by the server as the save's original.
 	provideText(itemId: string, text: string, title?: string, publisher?: string, html?: string): Promise<ProvideResult>;
 	markUnreadable(itemId: string): Promise<ProvideResult>;
@@ -107,9 +117,9 @@ export function createWaitingApi(captureUrl: string, token: string, fetchFn: typ
 	const bad = { ok: false, status: 401, error: 'Missing capture URL or token' };
 	const missing = !token || !listUrl || !provideUrl || !provideFeedUrl;
 	return {
-		async list() {
+		async list({ codes = ALL_CODES, manual = false } = {}) {
 			if (missing) return { ...bad, items: [] };
-			const r = await post(fetchFn, listUrl!, token, { codes: ['needs_text', 'needs_transcript', 'needs_feed'] });
+			const r = await post(fetchFn, listUrl!, token, { codes, ...(manual ? { manual: true } : {}) });
 			return { ok: r.ok, status: r.status, items: r.ok ? parseWaitingItems(r.json) : [], error: r.error };
 		},
 		async provideText(itemId, text, title, publisher, html) {

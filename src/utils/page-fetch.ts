@@ -5,7 +5,8 @@
 // or a background tab opened for the run and closed after it), with the page's
 // own cookies; nothing of the page is read and no cookie value passes through here.
 import browser from './browser-polyfill';
-import { waitForComplete, withTimeout } from './waiting-runner';
+import { waitForComplete } from './waiting-runner';
+import { withTimeout } from './with-timeout';
 
 export interface PageFetchInit {
 	method: string;

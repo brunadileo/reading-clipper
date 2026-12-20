@@ -8,7 +8,8 @@ import { ensureOffscreen, releaseOffscreen } from './offscreen-doc';
 import { collectListPage } from './medium-collect';
 import type { MediumCollected, MediumDeps } from './medium-sync';
 import type { SyncDeps } from './sync-core';
-import { fetchPage, waitForComplete, withTimeout } from './waiting-runner';
+import { fetchPage, waitForComplete } from './waiting-runner';
+import { withTimeout } from './with-timeout';
 
 const OFFSCREEN_HOLDER = 'medium';
 const EXTRACT_CAP_MS = 20_000;

@@ -9,6 +9,7 @@ import { loadState, type SyncService, type SyncState } from '../utils/sync-core'
 import { creditWarning, IG_FIRST_RUN_POSTS } from '../utils/instagram-sync';
 import { costWarning, extractPlaylistId, FIRST_RUN_VIDEOS, hasSource, watchLaterNeverRan } from '../utils/youtube-sync';
 import { MEDIUM_RUN_POSTS } from '../utils/medium-sync';
+import { finishSupported } from '../utils/finish-support';
 import { offscreenSupported } from '../utils/offscreen-doc';
 import { IS_STORE_BUILD } from '../utils/store-build';
 import { ORIGINS, PERMISSIONS } from '../utils/sync-origins';
@@ -329,8 +330,8 @@ async function refreshSchedule(): Promise<void> {
 		pip.classList.toggle('lr-dot-ok', !running && state.lastFinishedAt !== null && !failed);
 	}
 	setText(freqHint, state.frequency === 'manual'
-		? 'Runs only when you press Sync now.'
-		: `Runs while this browser is open. If it was closed when a sync was due, it runs once when you come back.${offscreenSupported() ? ' A waiting article is tried at most once an hour.' : ''}`);
+		? `Runs only when you press Sync now.${finishSupported() ? ' Waiting articles have their own switch below.' : ''}`
+		: `Runs while this browser is open. If it was closed when a sync was due, it runs once when you come back.${finishSupported() ? ' A waiting article is tried at most once an hour.' : ''}`);
 }
 
 function setupSchedule(): void {
@@ -383,8 +384,8 @@ function renumberRows(): void {
 export function initializeSyncSettings(): void {
 	setupSchedule();
 	// READ-602: every row this build cannot run is hidden before the numbering,
-	// the finisher included (it needs the offscreen document).
-	const shown = new Set<string>(['schedule', ...SERVICES, ...(offscreenSupported() ? ['finish'] : [])]);
+	// the finisher included.
+	const shown = new Set<string>(['schedule', ...SERVICES, ...(finishSupported() ? ['finish'] : [])]);
 	document.querySelectorAll<HTMLElement>('.sync-service[data-service]').forEach((row) => {
 		if (!shown.has(row.dataset.service!)) row.style.setProperty('display', 'none');
 	});

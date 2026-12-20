@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { hideShortcutsOnMobile, shortcutsChange } from '../utils/shortcut-display';
-import { canFinishArticles } from '../utils/reading-token';
+import { canFinishArticles } from '../utils/finish-support';
 
 const h = vi.hoisted(() => ({ manifest: {} as any }));
 vi.mock('../utils/browser-polyfill', () => ({
@@ -58,8 +58,8 @@ describe('row numbers per build', () => {
 	const expected = {
 		chrome: ['substack', 'instagram', 'medium', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
 		store: ['substack', 'finish'],
-		firefox: ['substack', 'instagram', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
-		firefoxStore: ['substack'],
+		firefox: ['substack', 'instagram', 'finish', 'youtube', 'reddit', 'x', 'threads', 'linkedin', 'tiktok'],
+		firefoxStore: ['substack', 'finish'],
 	} as const;
 	for (const [build, names] of Object.entries(expected)) {
 		it(`${build}: shown rows are numbered 1 to ${names.length}`, async () => {
@@ -119,9 +119,9 @@ describe('Firefox manifest has what the Sync rows ask for', () => {
 });
 
 describe('what each build tells lazyreader.app and Firefox', () => {
-	it('only a build with the offscreen document says it can finish articles', () => {
+	it('a build whose background can reach a DOM says it can finish articles', () => {
 		const can = Object.fromEntries(Object.entries(BUILDS).map(([build, env]) => [build, canFinishArticles(shipped(env).manifest)]));
-		expect(can).toEqual({ chrome: true, store: true, firefox: false, firefoxStore: false, safari: false });
+		expect(can).toEqual({ chrome: true, store: true, firefox: true, firefoxStore: true, safari: false });
 	});
 	it('Firefox declares the data it sends, on versions that show the consent screen', () => {
 		const declared = ['websiteContent', 'browsingActivity', 'authenticationInfo'];
@@ -137,11 +137,12 @@ describe('what each build tells lazyreader.app and Firefox', () => {
 	it('every name fits the 45 characters Firefox Add-ons and Edge Add-ons allow', () => {
 		for (const env of Object.values(BUILDS)) expect(shipped(env).manifest.name.length).toBeLessThanOrEqual(45);
 	});
-	it('the Firefox Add-ons build asks for no cookies and no site access beyond Substack', () => {
+	it('the Firefox Add-ons build asks for no cookies, and for other sites only when switched on', () => {
 		const { manifest } = shipped(BUILDS.firefoxStore);
-		expect(manifest.optional_permissions).toBeUndefined();
+		expect(manifest.optional_permissions).toEqual(['tabHide']);
 		expect(manifest.host_permissions).toEqual(['https://lazyreader.app/*']);
-		expect(manifest.optional_host_permissions).toEqual(['https://substack.com/*', 'https://*.substack.com/*']);
+		expect(manifest.optional_host_permissions).toEqual(['https://substack.com/*', 'https://*.substack.com/*', 'https://*/*', 'http://*/*']);
+		expect(manifest.optional_host_permissions).toEqual(shipped(BUILDS.store).manifest.optional_host_permissions);
 		expect(manifest.version).toBe(shipped(BUILDS.firefox).manifest.version);
 	});
 	it('phones get no Shortcuts section', () => {
@@ -151,5 +152,39 @@ describe('what each build tells lazyreader.app and Firefox', () => {
 			expect(hideShortcutsOnMobile(browser, doc)).toBe(hidden);
 			expect(doc.getElementById('shortcuts-section')!.style.display).toBe(hidden ? 'none' : '');
 		}
+	});
+});
+
+describe('reading a page in a hidden tab', () => {
+	const asked = async (build: keyof typeof BUILDS) => {
+		await open(build);
+		const request = vi.mocked((await import('../utils/browser-polyfill')).default.permissions.request);
+		request.mockClear();
+		const toggle = document.getElementById('finish-toggle') as HTMLInputElement;
+		toggle.checked = true;
+		toggle.dispatchEvent(new Event('change'));
+		return { wanted: request.mock.calls[0][0], note: !document.getElementById('finish-hidden-tab-note')!.hidden };
+	};
+	const origins = ['https://*/*', 'http://*/*'];
+	it('the Firefox Add-ons build asks for it in the same question as the sites', async () => {
+		expect(await asked('firefoxStore')).toEqual({ wanted: { origins, permissions: ['tabHide'] }, note: true });
+	});
+	it('the other Firefox build has it from the start, and the rest never ask', async () => {
+		expect(await asked('firefox')).toEqual({ wanted: { origins }, note: true });
+		expect(await asked('chrome')).toEqual({ wanted: { origins }, note: false });
+		expect(await asked('store')).toEqual({ wanted: { origins }, note: false });
+	});
+	it('tells how to answer the notice in Zen, and only there', async () => {
+		const runtime = (await import('../utils/browser-polyfill')).default.runtime as any;
+		const shown = async (build: keyof typeof BUILDS, own: object) => {
+			runtime.getBrowserInfo = async () => ({ name: 'Firefox', ...own });
+			await open(build);
+			await new Promise((r) => setTimeout(r, 0));
+			return !document.getElementById('finish-zen-note')!.hidden;
+		};
+		expect(await shown('firefoxStore', { zen: { version: '1' } })).toBe(true);
+		expect(await shown('firefoxStore', {})).toBe(false);
+		expect(await shown('store', { zen: { version: '1' } })).toBe(false);
+		delete runtime.getBrowserInfo;
 	});
 });

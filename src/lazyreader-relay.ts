@@ -3,11 +3,12 @@
 // clipper to finish waiting items ("Finish now"), and passes along the capture
 // token the user hands over by pressing "Connect this browser". No extension id
 // is needed; no other site gets anything. Never logs the token.
-import { canFinishArticles, CLIPPER_FINISH_ATTR, CLIPPER_PROTOCOL,CONNECT_RESULT_TYPE, LAZYREADER_ORIGIN as ORIGIN, parseConnectMessage } from './utils/reading-token';
+import { canFinishArticles } from './utils/finish-support';
+import { CLIPPER_FINISH_ATTR, CLIPPER_PROTOCOL, CONNECT_RESULT_TYPE, LAZYREADER_ORIGIN as ORIGIN, parseConnectMessage } from './utils/reading-token';
 
 if (location.origin === ORIGIN && window.top === window) {
 	document.documentElement.setAttribute('data-lazyreader-clipper', CLIPPER_PROTOCOL);
-	// READ-602: a second flag for "Finish now". Firefox has the clipper but cannot finish.
+	// A second flag for "Finish now": not every build with a clipper can finish a save.
 	if (canFinishArticles(chrome.runtime.getManifest())) document.documentElement.setAttribute(CLIPPER_FINISH_ATTR, '1');
 	window.addEventListener('message', (event: MessageEvent) => {
 		if (event.origin !== ORIGIN || event.source !== window) return;

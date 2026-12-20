@@ -69,7 +69,8 @@ describe('push helpers', () => {
 		expect(b[0]).toBe(4);
 	});
 	it('words the settings line', () => {
-		expect(describePushStatus({ registered: true, at: 1, error: null })).toBe('Instant finish: on');
-		expect(describePushStatus({ registered: false, at: null, error: null })).toBe('Instant finish: off, waiting articles finish on the schedule');
+		expect(describePushStatus({ registered: true, at: 1, error: null }, true)).toBe('Instant finish: on');
+		expect(describePushStatus({ registered: false, at: null, error: null }, false)).toBe('Instant finish: off');
+		expect(describePushStatus({ registered: false, at: null, error: null }, true)).toBe('Instant finish: off, waiting articles are checked every 5 minutes');
 	});
 });

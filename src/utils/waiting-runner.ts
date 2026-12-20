@@ -7,9 +7,11 @@ import { isSafeFetchUrl } from './full-text-check';
 import { FEED_WINDOW_CAP_MS, isCheckPageTitle, pickFeedText, type FeedTabSnapshot } from './feed-read';
 import { isOwnPageSender } from './sync-schedule';
 import { readYouTubeTranscript } from './youtube-transcript';
-import { ensureOffscreen, offscreenSupported, releaseOffscreen } from './offscreen-doc';
+import { finishSupported } from './finish-support';
+import { contentToMarkdown, extractHtml, releaseHtmlReader } from './html-reader';
+import { withTimeout } from './with-timeout';
 import {
-	FINISH_ORIGINS, loadFinishState, runFinisher, saveFinishState, MAX_HTML_BYTES,
+	FINISH_ORIGINS, loadFinishState, ReadGivenUp, runFinisher, saveFinishState, MAX_HTML_BYTES,
 	type FinisherDeps, type FinishTrigger, type PageText,
 } from './waiting-finisher';
 
@@ -19,19 +21,10 @@ const EXTRACT_CAP_MS = 20_000;
 // The fallback window id, kept in session storage so a worker that died
 // mid-run closes the window on its next start.
 const OPEN_WINDOW_KEY = 'finish:openWindowId';
-
-/** Chrome builds only: the Firefox and Safari manifests have no offscreen permission. */
-export function finishSupported(): boolean {
-	return offscreenSupported();
-}
-
-export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-	let timer: ReturnType<typeof setTimeout>;
-	return Promise.race([
-		p,
-		new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms); }),
-	]).finally(() => clearTimeout(timer));
-}
+const OPEN_TAB_KEY = 'finish:openTabId';
+// The addresses the hidden tab showed, in local storage: a browser that quits or crashes
+// mid-run can bring the tab back, with a new id.
+const HIDDEN_PAGES_KEY = 'finish:hiddenPages';
 
 const store = {
 	async get(key: string) {
@@ -45,37 +38,45 @@ const store = {
 
 const c = () => chrome as any;
 
-// --- offscreen document (Defuddle needs a DOM) ---------------------------
-// Shared with the capture-token lookup (offscreen-doc.ts): taken on first use
-// in a run, let go when the run ends; it closes only when nobody else uses it.
-const OFFSCREEN_HOLDER = 'finish';
-
-async function askOffscreen(message: Record<string, unknown>): Promise<PageText> {
-	await ensureOffscreen(OFFSCREEN_HOLDER);
-	const res: any = await withTimeout(c().runtime.sendMessage({ target: 'offscreen', ...message }), EXTRACT_CAP_MS, 'Offscreen extraction');
-	if (!res?.ok) throw new Error(res?.error || 'Offscreen extraction failed');
-	return { text: String(res.text || ''), title: String(res.title || ''), pageHtml: String(res.pageHtml || '') };
-}
-
 // --- primary method: worker fetch with the browser's own cookies ----------
 export async function fetchPage(url: string) {
 	const res = await fetch(url, { credentials: 'include', redirect: 'follow', headers: { Accept: 'text/html,application/xhtml+xml' } });
 	const type = res.headers.get('content-type') || '';
+	const isPage = /html|xml/i.test(type);
+	const isFile = res.ok && ((!!type && !isPage) || /^\s*attachment/i.test(res.headers.get('content-disposition') || ''));
 	let html = '';
-	if (res.ok && /html|xml/i.test(type)) {
+	if (res.ok && isPage) {
 		html = await res.text();
 		if (html.length > MAX_HTML_BYTES) html = '';
 	}
-	return { status: res.status, html, finalUrl: res.url || url };
+	return { status: res.status, html, finalUrl: res.url || url, isFile };
 }
 
 // --- fallback B: minimized window, graveyard order (plan choice 13) -------
+const inFirefox = () => browser.runtime.getURL('').startsWith('moz-extension:');
+/**
+ * The blank page of the hidden tab is the clipper's own, not about:blank. Zen opens a tab
+ * on an about: address in the container of the space in front, where the reader may not be
+ * signed in. A tab that an extension opens on its own page gets no container.
+ */
+const blankPage = () => browser.runtime.getURL('blank.html');
+// Firefox opens a tab as about:blank and calls that one complete before the real page
+// starts to load. It gives no address for it: the clipper may only see those of websites and its own.
+const stillBlank = (tab: { url?: string }) => inFirefox() && (!tab.url || tab.url === 'about:blank' || tab.url === blankPage());
+
 export async function waitForComplete(tabId: number): Promise<void> {
 	const tab = await browser.tabs.get(tabId);
-	if (tab.status === 'complete') return;
-	await new Promise<void>((resolve) => {
+	if (tab.status === 'complete' && !stillBlank(tab)) return;
+	await nextPageLoaded(tabId);
+}
+
+/** Resolves when a page in the tab has loaded, or after 15 seconds. */
+function nextPageLoaded(tabId: number): Promise<void> {
+	return new Promise<void>((resolve) => {
 		const done = () => { browser.tabs.onUpdated.removeListener(onUpdated); clearTimeout(timer); resolve(); };
-		const onUpdated = (id: number, info: { status?: string }) => { if (id === tabId && info.status === 'complete') done(); };
+		const onUpdated = (id: number, info: { status?: string }, updated: { url?: string }) => {
+			if (id === tabId && info.status === 'complete' && !stillBlank(updated)) done();
+		};
 		const timer = setTimeout(done, TAB_LOAD_CAP_MS);
 		browser.tabs.onUpdated.addListener(onUpdated);
 	});
@@ -97,43 +98,247 @@ async function extractFromTab(tabId: number): Promise<any> {
 
 const session = () => c().storage?.session;
 
+type Tab = Awaited<ReturnType<typeof browser.tabs.get>>;
+
+/** A page opened to be read. Whatever happens, the reader calls close. */
+interface OpenPage {
+	tabId: number;
+	loaded: () => Promise<void>;
+	// False once someone took the page over. What it shows then is theirs, and may be another page.
+	stillOurs?: () => Promise<boolean>;
+	close: () => Promise<void>;
+}
+
+// What is open right now, in session storage: a background that stopped mid-run closes it on its next start.
+const remember = async (key: string, id: number) => { try { await session()?.set({ [key]: id }); } catch { /* best effort */ } };
+const forget = async (key: string) => { try { await session()?.remove(key); } catch { /* best effort */ } };
+
 async function closeWindow(windowId: number): Promise<void> {
 	await browser.windows.remove(windowId).catch(() => {});
-	try { await session()?.remove(OPEN_WINDOW_KEY); } catch { /* best effort */ }
+	await forget(OPEN_WINDOW_KEY);
 }
 
-/** A fallback window left open by a worker that stopped mid-run. */
-async function closeLeftoverWindow(): Promise<void> {
+const tabIds = async (): Promise<Set<number | undefined>> => new Set((await browser.tabs.query({})).map((tab) => tab.id));
+
+/**
+ * Zen shows every tab in all its windows, so a page outlives the window it was opened in.
+ * The window goes first: with our tab gone, it would take over the reader's tab and close
+ * that. The copy is then known by being new since `before` and by showing the same page.
+ */
+async function closeWindowAndCopies(windowId: number, tabId: number, before: Set<number | undefined>): Promise<void> {
+	let copies: Tab[] = [];
+	let url: string | undefined;
 	try {
-		const r = await session()?.get(OPEN_WINDOW_KEY);
-		const id = r?.[OPEN_WINDOW_KEY];
-		if (typeof id === 'number') await closeWindow(id);
-	} catch { /* nothing to close */ }
+		url = (await browser.tabs.get(tabId)).url;
+		copies = (await browser.tabs.query({})).filter((tab) => !before.has(tab.id) && tab.windowId !== windowId);
+	} catch { /* closed already */ }
+	await closeWindow(windowId);
+	for (let i = 0; url && copies.length && i < 10; i++) {
+		for (const { id } of copies) {
+			const tab = await browser.tabs.get(id!).catch(() => null);
+			if (tab?.url === url) return void await browser.tabs.remove(id!).catch(() => {});
+		}
+		await new Promise((r) => setTimeout(r, 100));
+	}
 }
 
-async function openForExtraction(url: string): Promise<PageText | null> {
-	let windowId: number | undefined;
+/** Closes the hidden tab, unless someone brought it into view: then it is theirs, with its sound. */
+async function closeHiddenTab(tabId: number): Promise<void> {
+	if (await isHidden(tabId)) {
+		// Closed on about:blank, a tab does not come up under "reopen closed tab".
+		await show(tabId, 'about:blank').catch(() => {});
+		await waitUntil(tabId, (tab) => !tab.url || tab.url === 'about:blank');
+		if (await isHidden(tabId)) await browser.tabs.remove(tabId).catch(() => {});
+	} else {
+		await browser.tabs.update(tabId, { muted: false }).catch(() => {});
+	}
+	await forget(OPEN_TAB_KEY);
+}
+
+const isHidden = async (tabId: number): Promise<boolean> => {
+	try { return !!(await browser.tabs.get(tabId)).hidden; } catch { return false; }
+};
+
+// One at a time, and done before a run opens a tab of its own.
+let sweeping: Promise<void> = Promise.resolve();
+const closeLeftovers = (atStart: boolean): Promise<void> => (sweeping = sweeping.then(() => sweep(atStart)));
+
+/** Closes a page left open by a background that stopped mid-run, or by a browser that did. */
+async function sweep(atStart: boolean): Promise<void> {
+	for (const [key, close] of [[OPEN_WINDOW_KEY, closeWindow], [OPEN_TAB_KEY, closeHiddenTab]] as const) {
+		try {
+			const id = (await session()?.get(key))?.[key];
+			if (typeof id === 'number') await close(id);
+		} catch { /* nothing to close */ }
+	}
 	try {
-		const win = await browser.windows.create({ url, focused: false, state: 'normal' });
-		windowId = win.id;
-		if (windowId === undefined) return null;
-		try { await session()?.set({ [OPEN_WINDOW_KEY]: windowId }); } catch { /* best effort */ }
+		const pages = await hiddenPages();
+		if (!pages.length) return;
+		// Firefox brings the tab back hidden, Zen in full view. The address alone could be a tab
+		// of the reader's own; the browser also remembers that the clipper muted this one.
+		const left = (await browser.tabs.query({})).filter((tab) => pages.includes(tab.url ?? '') && tab.mutedInfo?.extensionId === browser.runtime.id);
+		for (const tab of left) await browser.tabs.remove(tab.id!).catch(() => {});
+		// Right at the start the browser may not have brought its tabs back yet: the next run looks once more.
+		if (left.length || !atStart) await browser.storage.local.remove(HIDDEN_PAGES_KEY);
+	} catch { /* no hidden tabs in this browser */ }
+}
+
+const hiddenPages = async () => ((await store.get(HIDDEN_PAGES_KEY)) as string[] | undefined) ?? [];
+const rememberPage = async (url: string) => {
+	const pages = await hiddenPages();
+	if (!pages.includes(url)) await store.set(HIDDEN_PAGES_KEY, [...pages, url]);
+};
+
+/**
+ * Firefox: the window a page can be read in with the reader's own sign-ins, so not a
+ * private one. Left to itself, Firefox opens a tab in the window in front, private or not.
+ */
+async function normalWindow(): Promise<number | null> {
+	const open = (await browser.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !w.incognito);
+	return (open.find((w) => w.focused) ?? open[0])?.id ?? null;
+}
+
+/**
+ * Firefox only, where tabs.hide exists once the permission is held: a blank tab that is
+ * taken out of the tab bar at once. A window is no way to go unnoticed there: Firefox
+ * opens it in front, even a minimized one, and it takes the keyboard for a moment.
+ * Null when the browser would not hide the tab.
+ */
+async function newHiddenTab(windowId: number): Promise<number | null> {
+	let tabId: number | undefined;
+	try {
+		await rememberPage(blankPage());
+		tabId = (await browser.tabs.create({ url: blankPage(), windowId, active: false, muted: true })).id;
+		if (tabId === undefined) return null;
+		await remember(OPEN_TAB_KEY, tabId);
+		if ((await browser.tabs.hide(tabId)).includes(tabId)) return tabId;
+	} catch { /* the window closed, or the permission was taken back */ }
+	if (tabId !== undefined) await browser.tabs.remove(tabId).catch(() => {});
+	await forget(OPEN_TAB_KEY);
+	return null;
+}
+
+// One hidden tab serves every page of a run: Zen shows a notice each time a tab is hidden,
+// and what is being typed at that moment is lost.
+let runTab: number | null = null;
+
+/** Closes the run's hidden tab, if it had one. Every run ends with this. */
+export async function closeRunTab(): Promise<void> {
+	if (runTab === null) return;
+	const tabId = runTab;
+	runTab = null;
+	await closeHiddenTab(tabId);
+	await browser.storage.local.remove(HIDDEN_PAGES_KEY);
+}
+
+// loadReplace keeps the pages out of the tab's own history, so "reopen closed tab" has nothing to bring back.
+const show = (tabId: number, url: string) => browser.tabs.update(tabId, { url, loadReplace: true });
+
+/** Whether the hidden tab gets there within a second. No when it is closed or brought into view. */
+async function waitUntil(tabId: number, there: (tab: Tab) => boolean): Promise<boolean> {
+	try {
+		for (let i = 0; i < 10; i++) {
+			const tab = await browser.tabs.get(tabId);
+			if (!tab.hidden) return false;
+			if (there(tab)) return true;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+	} catch { /* someone closed it */ }
+	return false;
+}
+
+const readyForNextPage = (tabId: number) => waitUntil(tabId, (tab) => stillBlank(tab) && tab.status === 'complete');
+
+/** The page in the run's hidden tab. Null when there is none to be had. */
+async function openHiddenTab(url: string, windowId: number): Promise<OpenPage | null> {
+	if (typeof browser.tabs.hide !== 'function') return null;
+	if (runTab !== null && !(await readyForNextPage(runTab))) await closeRunTab();
+	runTab ??= await newHiddenTab(windowId);
+	if (runTab === null) return null;
+	const tabId = runTab;
+	// Listening starts before the page does. Asking afterwards is no use: Firefox can call
+	// the tab complete while the page is still coming in.
+	const loading = nextPageLoaded(tabId);
+	try {
+		await rememberPage(url);
+		await show(tabId, url);
+	} catch {
+		await closeRunTab();
+		return null;
+	}
+	return {
+		tabId,
+		loaded: async () => {
+			await loading;
+			// The site may have sent it on to another address.
+			const { url: landed } = await browser.tabs.get(tabId);
+			if (landed) await rememberPage(landed);
+		},
+		stillOurs: () => isHidden(tabId),
+		// Blank again after each page, so one article can never be read as the next one.
+		close: async () => { if (await isHidden(tabId)) await show(tabId, blankPage()).catch(() => {}); },
+	};
+}
+
+/**
+ * A window that is minimized as soon as it can be. Firefox ignores focused: false, so
+ * there it is created minimized; elsewhere it opens unfocused and is then minimized.
+ */
+async function openMinimizedWindow(url: string): Promise<OpenPage | null> {
+	const before = inFirefox() ? await tabIds() : null;
+	const win = await browser.windows.create(inFirefox() ? { url, state: 'minimized', incognito: false } : { url, focused: false, state: 'normal' });
+	const windowId = win.id;
+	if (windowId === undefined) return null;
+	try {
+		await remember(OPEN_WINDOW_KEY, windowId);
 		// Straight away, so it spends as little time on screen as possible.
 		await browser.windows.update(windowId, { state: 'minimized' });
-		const tabId = win.tabs?.[0]?.id;
-		if (tabId === undefined) return null;
-		await waitForComplete(tabId);
+		// The new window of Zen comes with the reader's own tabs in it. Ours is the one in front.
+		const tabId = (inFirefox() ? win.tabs?.find((tab) => tab.active) : win.tabs?.[0])?.id;
+		if (tabId !== undefined) return { tabId, loaded: () => waitForComplete(tabId), close: () => before ? closeWindowAndCopies(windowId, tabId, before) : closeWindow(windowId) };
+	} catch (e) {
+		await closeWindow(windowId);
+		throw e;
+	}
+	await closeWindow(windowId);
+	return null;
+}
+
+/** `pressed`: someone asked for this run, so a window may open where there is none. */
+async function openOutOfSight(url: string, pressed: boolean): Promise<OpenPage | null> {
+	if (!inFirefox()) return openMinimizedWindow(url);
+	const windowId = await normalWindow();
+	if (windowId === null && !pressed) throw new ReadGivenUp('No window to read in');
+	return (windowId === null ? null : await openHiddenTab(url, windowId)) ?? openMinimizedWindow(url);
+}
+
+/** Runs one read of the page, and gives it up when the page was taken over meanwhile. */
+async function reading<T>(page: OpenPage, read: () => Promise<T>): Promise<T> {
+	const giveUpIfTaken = async () => { if (page.stillOurs && !(await page.stillOurs())) throw new ReadGivenUp('The page was taken over'); };
+	try {
+		const result = await read().catch(async (e) => { await giveUpIfTaken(); throw e; });
+		await giveUpIfTaken();
+		return result;
+	} finally {
+		await page.close();
+	}
+}
+
+async function openForExtraction(url: string, pressed: boolean): Promise<PageText | null> {
+	const opened = await openOutOfSight(url, pressed);
+	if (!opened) return null;
+	const { tabId } = opened;
+	return reading(opened, async () => {
+		await opened.loaded();
 		// The page may have redirected somewhere we must not read.
 		const tab = await browser.tabs.get(tabId);
 		if (!isSafeFetchUrl(tab.url || '')) return null;
 		await new Promise((r) => setTimeout(r, 1000));
 		const page = await withTimeout(extractFromTab(tabId), EXTRACT_CAP_MS, 'Page extraction');
 		if (!page || !page.content) return null;
-		const md = await askOffscreen({ action: 'contentToMarkdown', html: page.content, url: tab.url || url });
-		return { text: md.text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
-	} finally {
-		if (windowId !== undefined) await closeWindow(windowId);
-	}
+		const text = await contentToMarkdown(page.content, tab.url || url);
+		return { text, title: tab.title || '', pageHtml: String(page.pageHtml || '') };
+	});
 }
 
 // READ-414: a followed site's feed in a minimized window, for a site that shows a
@@ -153,20 +358,17 @@ function snapshotTab(): FeedTabSnapshot {
 	};
 }
 
-export async function readFeedInWindow(url: string): Promise<string | null> {
-	let windowId: number | undefined;
-	try {
-		const win = await browser.windows.create({ url, focused: false, state: 'normal' });
-		windowId = win.id;
-		if (windowId === undefined) return null;
-		try { await session()?.set({ [OPEN_WINDOW_KEY]: windowId }); } catch { /* best effort */ }
-		await browser.windows.update(windowId, { state: 'minimized' });
-		const tabId = win.tabs?.[0]?.id;
-		if (tabId === undefined) return null;
+async function readFeedInWindow(url: string, pressed: boolean): Promise<string | null> {
+	const opened = await openOutOfSight(url, pressed);
+	if (!opened) return null;
+	const { tabId } = opened;
+	return reading(opened, async () => {
+		if (inFirefox()) await opened.loaded();
 		const deadline = Date.now() + FEED_WINDOW_CAP_MS;
 		while (Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 1000));
 			const tab = await browser.tabs.get(tabId);
+			if (stillBlank(tab)) continue;
 			// The check may have sent the tab somewhere we must not read.
 			if (!isSafeFetchUrl(tab.url || '')) return null;
 			if (tab.status !== 'complete' || isCheckPageTitle(tab.title)) continue;
@@ -175,12 +377,10 @@ export async function readFeedInWindow(url: string): Promise<string | null> {
 			return snap ? pickFeedText(snap) : null;
 		}
 		return null;
-	} finally {
-		if (windowId !== undefined) await closeWindow(windowId);
-	}
+	});
 }
 
-export async function makeDeps(): Promise<FinisherDeps> {
+export async function makeDeps(pressed = false): Promise<FinisherDeps> {
 	const settings = await loadReadingSettings();
 	return {
 		store,
@@ -193,10 +393,11 @@ export async function makeDeps(): Promise<FinisherDeps> {
 		fetchPage,
 		// READ-38: transcripts for waiting YouTube items, read in the worker with credentials omit.
 		readTranscript: (videoId) => readYouTubeTranscript(fetch, videoId),
-		extractHtml: (html, url) => askOffscreen({ action: 'extractHtml', html, url }),
-		openForExtraction,
+		extractHtml,
+		hasWindow: async () => !inFirefox() || (await normalWindow()) !== null,
+		openForExtraction: (url) => openForExtraction(url, pressed),
 		// READ-414: a followed site's feed behind a bot check.
-		readFeedInWindow,
+		readFeedInWindow: (url) => readFeedInWindow(url, pressed),
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => Date.now(),
 	};
@@ -209,9 +410,11 @@ export async function runFinish(trigger: FinishTrigger) {
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };
 	inFlight = (async () => {
 		try {
-			return await runFinisher(await makeDeps(), trigger);
+			if (inFirefox()) await closeLeftovers(false);
+			return await runFinisher(await makeDeps(trigger === 'now'), trigger);
 		} finally {
-			await releaseOffscreen(OFFSCREEN_HOLDER);
+			await closeRunTab();
+			await releaseHtmlReader();
 		}
 	})();
 	try {
@@ -241,7 +444,7 @@ export function ownPageSender(sender: any): boolean {
 // choice 26: one schedule for the whole clipper. Only the on/off switch stays here.
 export function initWaitingRunner(): void {
 	if (!finishSupported()) return;
-	void closeLeftoverWindow();
+	void closeLeftovers(true);
 	browser.runtime.onMessage.addListener((request: unknown, sender: unknown, sendResponse: (r?: any) => void): true | undefined => {
 		const req = request as { action?: string; enabled?: boolean };
 		if (!req || typeof req !== 'object' || req.action !== 'finishSetEnabled') return undefined;

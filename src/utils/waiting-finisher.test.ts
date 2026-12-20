@@ -6,7 +6,7 @@ import { createWaitingApi, endpointUrl, parseWaitingItems } from './waiting-api'
 import { FEED_MAX_BYTES, feedTextFits, isCheckPageTitle, pickFeedText } from './feed-read';
 import type { WaitingApi, WaitingItem, ProvideResult } from './waiting-api';
 import {
-	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, pruneAttempts, runFinisher, shouldRun, youtubeVideoId,
+	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, ReadGivenUp, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
 	type FinisherDeps,
 } from './waiting-finisher';
 import { PREVIEW_NOTE } from './substack-sync';
@@ -20,7 +20,7 @@ const video = (i: number): WaitingItem => ({ id: `v${i}`, url: `https://www.yout
 function setup(opts: {
 	items?: WaitingItem[];
 	state?: any;
-	pages?: (url: string) => { status: number; html: string; finalUrl?: string } | Error;
+	pages?: (url: string) => { status: number; html: string; finalUrl?: string; isFile?: boolean } | Error;
 	extract?: (html: string) => string;
 	// READ-249: the title Defuddle reads from the fetched page, and the window tab's title.
 	pageTitle?: string;
@@ -43,10 +43,17 @@ function setup(opts: {
 	const store = memoryStore(opts.state ? { [FINISH_KEY]: { ...emptyFinishState(), ...opts.state } } : {});
 	const fetched: string[] = [];
 	const opened: string[] = [];
+	const listed: Array<readonly string[] | undefined> = [];
+	const pressed: boolean[] = [];
 	const provided: Array<{ id: string; text?: string; title?: string; publisher?: string; html?: string; outcome?: string }> = [];
 	let t = 10_000_000;
 	const api: WaitingApi = {
-		list: async () => ({ ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: opts.items ?? [] }),
+		// Like the server: only the codes that were asked for, all of them when none were named.
+		list: async ({ codes, manual } = {}) => {
+			listed.push(codes);
+			pressed.push(!!manual);
+			return { ok: opts.list?.ok ?? true, status: opts.list?.status ?? 200, items: (opts.items ?? []).filter((i) => !codes || codes.includes(i.code)) };
+		},
 		provideText: async (id, text, title, publisher, html) => { provided.push({ id, text, title: title || undefined, ...(publisher ? { publisher } : {}), ...(html ? { html } : {}) }); return opts.provide?.(id, text) ?? { ok: true, status: 200 }; },
 		markUnreadable: async (id) => { provided.push({ id, outcome: 'unreadable' }); return opts.provide?.(id) ?? { ok: true, status: 200 }; },
 		provideFeedText: async (id, text) => { feedSent.push({ id, text }); return opts.feedSend?.(id, text) ?? { ok: true, status: 200 }; },
@@ -85,7 +92,7 @@ function setup(opts: {
 		now: () => (t += 1000),
 		random: () => 0,
 	};
-	return { deps, store, fetched, opened, provided, transcriptCalls, feedSent, feedWindowCalls };
+	return { deps, store, fetched, opened, listed, pressed, provided, transcriptCalls, feedSent, feedWindowCalls, advance: (ms: number) => { t += ms; } };
 }
 
 describe('waiting-api', () => {
@@ -951,5 +958,246 @@ describe('feed-read rules (READ-414)', () => {
 		expect(pickFeedText(snap({ contentType: 'text/html', outerHTML: '<html><body><pre>&lt;rss/&gt;</pre></body></html>', bodyText: '<rss/>', preOnly: true }))).toBe('<rss/>');
 		expect(pickFeedText(snap({ contentType: 'application/rss+xml', outerHTML: '<x/>', bodyText: '<rss/>' }))).toBe('<rss/>');
 		expect(pickFeedText(snap({ xmlSource: '   ', contentType: 'text/xml', bodyText: 'text' }))).toBe('text');
+	});
+});
+
+describe('the 5 minute check', () => {
+	const MIN = 60_000;
+	const feedItem: WaitingItem = { id: 'f1', url: 'https://feeds.example.com/rss', title: '', code: 'needs_feed' };
+
+	it('asks every time, also after it found nothing', async () => {
+		const t = setup({ items: [] });
+		for (let i = 0; i < 3; i++) {
+			expect((await runFinisher(t.deps, 'poll')).skipped).toBeNull();
+			t.advance(5 * MIN);
+		}
+		expect(t.listed).toHaveLength(3);
+	});
+	it('finishes a new save, and keeps to one try an hour for each save', async () => {
+		const t = setup({ items: [item(1)], pages: () => new Error('offline'), noFallback: true });
+		for (let i = 0; i < 12; i++) { await runFinisher(t.deps, 'poll'); t.advance(5 * MIN); }
+		expect(t.fetched).toHaveLength(1);
+		const ok = setup({ items: [item(1)], extract: () => full() });
+		expect((await runFinisher(ok.deps, 'poll')).finished).toBe(1);
+	});
+	it('never asks for feeds', async () => {
+		const t = setup({ items: [item(1), feedItem], extract: () => full() });
+		await runFinisher(t.deps, 'poll');
+		expect(t.listed).toEqual([['needs_text', 'needs_transcript']]);
+		expect(t.feedSent).toEqual([]);
+	});
+	it('does not hold the scheduled run back: with a check every 5 minutes, feeds are still read every hour', async () => {
+		const t = setup({ items: [feedItem], pages: () => ({ status: 200, html: '<rss></rss>' }) });
+		const scheduled: Array<string | null> = [];
+		for (let hour = 0; hour < 3; hour++) {
+			scheduled.push((await runFinisher(t.deps, 'alarm')).skipped);
+			for (let i = 0; i < 12; i++) { t.advance(5 * MIN); await runFinisher(t.deps, 'poll'); }
+		}
+		expect(scheduled).toEqual([null, null, null]);
+		expect(t.feedSent).toHaveLength(3);
+	});
+	it('does not forget when a feed was tried, so a push minutes later leaves it alone', async () => {
+		const t = setup({ items: [feedItem], pages: () => ({ status: 200, html: '<rss></rss>' }) });
+		await runFinisher(t.deps, 'alarm');
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		await runFinisher(t.deps, 'push');
+		expect(t.feedSent).toHaveLength(1);
+	});
+	it('drops tries that are over an hour old and no longer listed', async () => {
+		const t = setup({ items: [], state: { triedAt: { gone: 1 } } });
+		await runFinisher(t.deps, 'poll');
+		expect(t.store.data[FINISH_KEY].triedAt).toEqual({});
+	});
+	it('follows the switch, the token and the site access', () => {
+		const now = 1_000_000_000;
+		expect(shouldRun('poll', { ...emptyFinishState(), lastAttemptAt: now - 1000 }, true, now)).toBeNull();
+		expect(shouldRun('poll', { ...emptyFinishState(), enabled: false }, true, now)).toBe('disabled');
+		expect(shouldRun('poll', emptyFinishState(), false, now)).toBe('no-token');
+		expect(shouldRun('poll', emptyFinishState(), true, now, false)).toBe('no-access');
+	});
+	it('holds the lock: other runs are busy while it is fresh, and free after 15 minutes', () => {
+		const now = 1_000_000_000;
+		const held = { ...emptyFinishState(), checkAliveAt: now - MIN };
+		expect(shouldRun('now', held, true, now)).toBe('busy');
+		expect(shouldRun('now', { ...held, checkAliveAt: now - 16 * MIN }, true, now)).toBeNull();
+	});
+	it('leaves videos alone for an hour after YouTube refused, while articles still go', async () => {
+		let blocked = true;
+		const t = setup({ items: [video(1), video(2), item(1)], extract: () => full(), transcript: () => (blocked ? { text: null, blocked: true } : { text: full(), blocked: false }) });
+		await runFinisher(t.deps, 'poll');
+		expect(t.transcriptCalls).toHaveLength(1);
+		expect(t.provided.map((p) => p.id)).toEqual(['i1']);
+		blocked = false;
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(t.transcriptCalls).toHaveLength(1);
+		t.advance(TRANSCRIPT_PAUSE_MS);
+		await runFinisher(t.deps, 'poll');
+		expect(t.provided.map((p) => p.id)).toContain('v2');
+	});
+	it('leaves the finish row of Settings as the last real run wrote it', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [item(1), feedItem], extract: () => full(), pages: () => ({ status: 200, html: '<rss></rss>' }) };
+		const t = setup(opts);
+		await runFinisher(t.deps, 'alarm');
+		const row = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt);
+		const before = row();
+		expect(before).toBe('2 waiting, last run just now (2 finished, 0 members only, 0 could not be opened)');
+		let during = '';
+		const list = t.deps.api.list;
+		t.deps.api.list = async (ask) => { during = row(); return list(ask); };
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(during).toBe(before);
+		opts.list = { ok: false, status: 503 };
+		expect((await runFinisher(t.deps, 'poll')).stopped).toBe('error');
+		expect(row()).toBe(before);
+	});
+	it('a switch flipped during the run stays flipped', async () => {
+		const t = setup({ items: [item(1)], extract: () => full() });
+		const fetchPage = t.deps.fetchPage;
+		t.deps.fetchPage = async (url) => {
+			await saveFinishState(t.store, { ...(await loadFinishState(t.store)), enabled: false });
+			return fetchPage(url);
+		};
+		await runFinisher(t.deps, 'poll');
+		expect((await loadFinishState(t.store)).enabled).toBe(false);
+	});
+});
+
+describe('a press tells the server it is one', () => {
+	it('only a run from a button is sent as manual', async () => {
+		for (const trigger of ['alarm', 'startup', 'idle', 'push', 'wake-rerun', 'poll', 'now'] as const) {
+			const t = setup({ items: [] });
+			await runFinisher(t.deps, trigger);
+			expect([trigger, t.pressed]).toEqual([trigger, [trigger === 'now']]);
+		}
+	});
+	it('listWaiting carries manual: true for a press, and no such field otherwise', async () => {
+		const bodies: any[] = [];
+		const api = createWaitingApi('https://lazyreader.app/api/capture', 't', (async (_u: any, init: any) => {
+			bodies.push(JSON.parse(init.body));
+			return new Response('{"items":[]}');
+		}) as any);
+		await api.list({ manual: true });
+		await api.list({ codes: ['needs_text'] });
+		await api.list();
+		const all = ['needs_text', 'needs_transcript', 'needs_feed'];
+		expect(bodies).toEqual([{ codes: all, manual: true }, { codes: ['needs_text'] }, { codes: all }]);
+	});
+});
+
+describe('the three tries of a save', () => {
+	const MIN = 60_000;
+	for (const [what, waiting, fails] of [
+		['an article', item(1), { pages: () => new Error('offline'), noFallback: true }],
+		['a video', video(1), { transcript: () => ({ text: null, blocked: false }) }],
+	] as const) {
+		for (const trigger of ['poll', 'push', 'alarm'] as const) {
+			it(`${what}, by ${trigger}: an hour after the first failure, a day after the second, then it is given up`, async () => {
+				const t = setup({ items: [waiting], ...fails });
+				const tries: number[] = [];
+				let seen = 0;
+				const start = t.deps.now();
+				// Often enough to catch each try soon after it is allowed, far enough apart for the 10 minute gap.
+				while (!t.provided.length && tries.length < 5) {
+					const at = t.deps.now() - start;
+					await runFinisher(t.deps, trigger);
+					const now = t.fetched.length + t.transcriptCalls.length;
+					if (now > seen) { seen = now; tries.push(at); }
+					t.advance(11 * MIN);
+				}
+				expect(tries).toHaveLength(3);
+				const waits = [tries[1] - tries[0], tries[2] - tries[1]];
+				for (const [wait, least] of [[waits[0], ITEM_RETRY_MS], [waits[1], LAST_TRY_AFTER_MS]]) {
+					expect(wait).toBeGreaterThanOrEqual(least);
+					expect(wait).toBeLessThan(least + 13 * MIN);
+				}
+				expect(t.provided).toEqual([{ id: waiting.id, outcome: 'unreadable' }]);
+			});
+		}
+	}
+	it('a press does not wait for the last try', async () => {
+		const t = setup({ items: [item(1)], extract: () => full(), state: { attempts: { i1: 2 }, triedAt: { i1: 10_000_000 - MIN } } });
+		expect((await runFinisher(t.deps, 'poll')).finished).toBe(0);
+		expect((await runFinisher(t.deps, 'now')).finished).toBe(1);
+	});
+});
+
+describe('what Settings says about a check that finished a save', () => {
+	const MIN = 60_000;
+	const row = (t: ReturnType<typeof setup>, after: number) => {
+		const s = t.store.data[FINISH_KEY];
+		return describeFinishStatus(s, true, (s.checkFinishedAt ?? s.lastRunAt) + after);
+	};
+	it('names it when no other run ever ran, and a later check that found nothing does not change it', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [item(1)], extract: () => full() };
+		const t = setup(opts);
+		await runFinisher(t.deps, 'poll');
+		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
+		opts.items = [];
+		t.advance(5 * MIN);
+		await runFinisher(t.deps, 'poll');
+		expect(row(t, 5 * MIN)).toBe('Finished a save 5 min ago');
+	});
+	it('adds it to the last run while it is the newer of the two', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [] };
+		const t = setup({ ...opts, extract: () => full() });
+		await runFinisher(t.deps, 'alarm');
+		t.store.data[FINISH_KEY].checkFinishedAt = t.store.data[FINISH_KEY].lastRunAt + MIN;
+		expect(row(t, 0)).toBe('0 waiting, last run 1 min ago (0 finished, 0 members only, 0 could not be opened). The 5 minute check finished a save just now');
+		t.advance(20 * MIN);
+		await runFinisher(t.deps, 'alarm');
+		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt)).not.toContain('check');
+	});
+});
+
+describe('reads that must not cost a save', () => {
+	const HOUR = ITEM_RETRY_MS;
+	it('a page that was taken over: the cut text is not sent and the try is not counted', async () => {
+		const t = setup({ items: [item(1)], extract: () => full(120) + ' Subscribe to continue reading this story' });
+		t.deps.openForExtraction = async () => { throw new ReadGivenUp('taken'); };
+		for (let i = 0; i < 4; i++) { await runFinisher(t.deps, 'poll'); t.advance(HOUR); }
+		expect(t.fetched).toHaveLength(4);
+		expect(t.provided).toEqual([]);
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({});
+	});
+	it('a file is not opened', async () => {
+		const t = setup({ items: [item(1)], pages: () => ({ status: 200, html: '', isFile: true }) });
+		await runFinisher(t.deps, 'poll');
+		expect(t.opened).toEqual([]);
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({ i1: 1 });
+	});
+	it('without a window to read in, automatic runs wait and ask nothing; a press goes ahead', async () => {
+		const t = setup({ items: [item(1)], extract: () => full() });
+		t.deps.hasWindow = async () => false;
+		for (const trigger of ['poll', 'alarm', 'push'] as const) expect((await runFinisher(t.deps, trigger)).skipped).toBe('no-window');
+		expect(t.listed).toEqual([]);
+		expect((await runFinisher(t.deps, 'now')).finished).toBe(1);
+	});
+	it('saves that rest do not take the places of others', async () => {
+		const resting = Array.from({ length: 15 }, (_, i) => item(i + 1));
+		const ids = Object.fromEntries(resting.map((i) => [i.id, 2]));
+		const t = setup({ items: [...resting, item(16)], extract: () => full(), state: { attempts: ids, triedAt: Object.fromEntries(resting.map((i) => [i.id, 9_000_000])) } });
+		await runFinisher(t.deps, 'poll');
+		expect(t.provided.map((p) => p.id)).toEqual(['i16']);
+	});
+});
+
+describe('a check that is turned away because of the token', () => {
+	it('says so in Settings until a check or a run gets through', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [], list: { ok: false, status: 401 } };
+		const t = setup(opts);
+		const line = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now());
+		await runFinisher(t.deps, 'poll');
+		expect(line()).toBe('Last check failed: Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
+		opts.list = { ok: true };
+		await runFinisher(t.deps, 'poll');
+		expect(line()).toBe('No run yet');
+	});
+	it('other failures stay out of the row, since the next check is minutes away', async () => {
+		const t = setup({ items: [], list: { ok: false, status: 503 } });
+		await runFinisher(t.deps, 'poll');
+		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now())).toBe('No run yet');
 	});
 });

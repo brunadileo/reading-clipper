@@ -178,6 +178,14 @@ module.exports = (env, argv) => {
 					path.resolve(__dirname, 'src/utils/sync-origins.store.ts')
 				)
 			] : []),
+			// Firefox reads fetched HTML in its background page; the others have a service worker
+			// without a DOM and ask the offscreen document (src/utils/html-reader.ts).
+			...(isFirefox ? [
+				new webpack.NormalModuleReplacementPlugin(
+					/[\\/]html-reader$/,
+					path.resolve(__dirname, 'src/utils/html-reader.firefox.ts')
+				)
+			] : []),
 			new CopyPlugin({
 				patterns: [
 					{ 
@@ -190,6 +198,8 @@ module.exports = (env, argv) => {
 						{ from: "THIRD-PARTY.txt", to: "THIRD-PARTY.txt", toType: "file" }
 					] : []),
 					{ from: "src/popup.html", to: "popup.html" },
+					// The page the hidden reading tab starts and rests on (waiting-runner.ts).
+					...(isFirefox ? [{ from: "src/blank.html", to: "blank.html" }] : []),
 					...(isSafari ? [] : [
 						{ from: "src/offscreen.html", to: "offscreen.html" },
 						{ from: "src/side-panel.html", to: "side-panel.html" },

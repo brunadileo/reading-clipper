@@ -24,9 +24,10 @@ export async function loadPushState(store: SyncStore): Promise<PushState> {
 	return { ...emptyPushState(), ...(saved && typeof saved === 'object' ? saved : {}) };
 }
 
-/** Pure: the settings line. */
-export function describePushStatus(s: PushState): string {
-	return s.registered ? 'Instant finish: on' : 'Instant finish: off, waiting articles finish on the schedule';
+/** Pure: the settings line. `checking`: the finisher is on and may open the sites, so the 5 minute check runs. */
+export function describePushStatus(s: PushState, checking: boolean): string {
+	if (s.registered) return 'Instant finish: on';
+	return checking ? 'Instant finish: off, waiting articles are checked every 5 minutes' : 'Instant finish: off';
 }
 
 /** Pure: base64url (VAPID key) to the bytes pushManager.subscribe wants. */
@@ -45,7 +46,7 @@ export interface PushSubscriptionJson {
 
 export interface ClipperPushDeps {
 	store: SyncStore;
-	// Chrome build only (finishSupported()).
+	// The build can finish a save, and the browser delivers pushes to it.
 	supported: () => boolean;
 	loadSettings: () => Promise<{ token: string; captureUrl: string }>;
 	// The existing subscription, or null.

@@ -4,7 +4,7 @@
 import browser from './browser-polyfill';
 import { loadReadingSettings } from './storage-utils';
 import { base64UrlToBytes, ensureClipperPush, VAPID_PUBLIC_KEY } from './clipper-push';
-import { finishSupported } from './waiting-runner';
+import { finishSupported } from './finish-support';
 import { runOne } from './sync-runner';
 import { markPendingWake } from './sync-schedule';
 
