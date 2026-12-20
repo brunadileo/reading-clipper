@@ -101,7 +101,18 @@ export function parseWaitingItems(json: any): WaitingItem[] {
 	return out;
 }
 
-async function post(fetchFn: typeof fetch, url: string, token: string, body: unknown): Promise<{ ok: boolean; status?: number; json?: any; error?: string }> {
+/** What one call came to. No status: no answer. */
+interface ServerReply {
+	ok: boolean;
+	status?: number;
+	json?: any;
+	error?: string;
+}
+
+/** Makes one call to Lazy Reader. Never throws. */
+export type AskServer = (name: 'listWaiting' | 'provideText' | 'provideFeedText', body: Record<string, unknown>) => Promise<ServerReply>;
+
+async function post(fetchFn: typeof fetch, url: string, token: string, body: unknown): Promise<ServerReply> {
 	try {
 		const res = await fetchFn(url, {
 			method: 'POST',
@@ -116,37 +127,37 @@ async function post(fetchFn: typeof fetch, url: string, token: string, body: unk
 	}
 }
 
-/** Never logs the token. */
+/** The calls made from here, with the clipper's own token. Never logs it. */
 export function createWaitingApi(captureUrl: string, token: string, fetchFn: typeof fetch = fetch): WaitingApi {
-	const listUrl = endpointUrl(captureUrl, 'listWaiting');
-	const provideUrl = endpointUrl(captureUrl, 'provideText');
-	const provideFeedUrl = endpointUrl(captureUrl, 'provideFeedText');
-	const bad = { ok: false, status: 401, error: 'Missing capture URL or token' };
-	const missing = !token || !listUrl || !provideUrl || !provideFeedUrl;
+	return waitingApi(async (name, body) => {
+		const url = endpointUrl(captureUrl, name);
+		if (!token || !url) return { ok: false, status: 401, error: 'Missing capture URL or token' };
+		return post(fetchFn, url, token, body);
+	});
+}
+
+/** What is sent and how an answer is read, whoever makes the call. */
+export function waitingApi(ask: AskServer): WaitingApi {
 	return {
 		async list({ codes = ALL_CODES, manual = false, skip = [] } = {}) {
-			if (missing) return { ...bad, items: [] };
-			const r = await post(fetchFn, listUrl!, token, { codes, ...(manual ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
+			const r = await ask('listWaiting', { codes, ...(manual ? { manual: true } : {}), ...(skip.length ? { skip } : {}) });
 			return { ok: r.ok, status: r.status, items: r.ok ? parseWaitingItems(r.json) : [], error: r.error };
 		},
 		async provideText(itemId, text, title, publisher, html) {
-			if (missing) return bad;
 			const t = (title ?? '').trim();
 			const p = (publisher ?? '').trim();
 			const body = { item_id: itemId, text, ...(t ? { title: t } : {}), ...(p ? { publisher: p } : {}) };
-			let r = await post(fetchFn, provideUrl!, token, html ? { ...body, html, html_cleaned: 1 } : body);
+			let r = await ask('provideText', html ? { ...body, html, html_cleaned: 1 } : body);
 			// READ-600: the text matters more than the page: once more without the HTML.
-			if (html && isTransientSend(r)) r = await post(fetchFn, provideUrl!, token, body);
+			if (html && isTransientSend(r)) r = await ask('provideText', body);
 			return { ok: r.ok, status: r.status, outcome: r.json?.outcome, error: r.error };
 		},
 		async markUnreadable(itemId) {
-			if (missing) return bad;
-			const r = await post(fetchFn, provideUrl!, token, { item_id: itemId, outcome: 'unreadable' });
+			const r = await ask('provideText', { item_id: itemId, outcome: 'unreadable' });
 			return { ok: r.ok, status: r.status, outcome: r.json?.outcome, error: r.error };
 		},
 		async provideFeedText(feedId, text) {
-			if (missing) return bad;
-			const r = await post(fetchFn, provideFeedUrl!, token, { feed_id: feedId, text });
+			const r = await ask('provideFeedText', { feed_id: feedId, text });
 			const next = r.ok && typeof r.json?.needs_device === 'string' && r.json.needs_device ? r.json.needs_device : undefined;
 			// READ-414: a 200 that carries `error` means the posts did not save; not a read.
 			const saveError = r.ok && typeof r.json?.error === 'string' && r.json.error ? r.json.error : undefined;

@@ -1,7 +1,7 @@
 import { afterEach, describe, test, expect, vi } from 'vitest';
 import browser from './browser-polyfill';
 import { ReadGivenUp } from './waiting-finisher';
-import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, openedToRead, runFinish } from './waiting-runner';
+import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, openedToRead, readArticle, runFinish } from './waiting-runner';
 
 const BLANK = 'moz-extension://id/blank.html';
 const PAGES = 'finish:hiddenPages';
@@ -20,6 +20,29 @@ describe('what a site answers', () => {
 		expect(await answer({ 'content-type': 'text/html', 'content-disposition': 'attachment; filename=a.html' })).toEqual({ isFile: true, html: 'x' });
 		expect(await answer({ 'content-type': 'text/html; charset=utf-8' })).toEqual({ isFile: false, html: 'x' });
 		expect(await answer({ 'content-type': 'application/json' }, 403)).toEqual({ isFile: false, html: '' });
+	});
+});
+
+describe('the address a page is read at', () => {
+	const api = browser as any;
+	afterEach(() => { delete api.tabs.get; delete api.tabs.sendMessage; });
+	/** The page stands on a public address when it is checked, and gives `pageUrl` with its text. */
+	const read = (pageUrl: string | undefined, how: 'in the page' | 'in the background') => {
+		api.tabs.get = async () => ({ url: 'https://news.example.com/story', title: 'T', status: 'complete' });
+		api.tabs.sendMessage = async (_id: number, message: any) => message.action === 'ping' ? {} : { content: '<p>x</p>', markdown: 'x', pageUrl };
+		vi.useFakeTimers();
+		const reading = readArticle({ tabId: 1, loaded: async () => {}, close: async () => {} }, how);
+		return vi.advanceTimersByTimeAsync(1500).then(() => reading).finally(() => vi.useRealTimers());
+	};
+	test('a page that moved to this network after the check gives nothing, in every browser', async () => {
+		for (const how of ['in the page', 'in the background'] as const) {
+			expect(await read('http://192.168.1.1/', how)).toBeNull();
+			expect(await read('https://localhost/', how)).toBeNull();
+			expect(await read(undefined, how)).toBeNull();
+		}
+	});
+	test('one that moved to another public page is read', async () => {
+		expect(await read('https://news.example.com/story?full', 'in the page')).toEqual({ text: 'x', title: 'T', pageHtml: '' });
 	});
 });
 

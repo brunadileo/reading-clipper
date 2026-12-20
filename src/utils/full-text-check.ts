@@ -48,13 +48,18 @@ export function pickBestText(a: string, b: string): string {
 	return countWords(a) >= countWords(b) ? a : b;
 }
 
-/** https only; no localhost, private or link-local address, credentials or bare hostnames. */
+/**
+ * https only; no localhost, private or link-local address, credentials or bare hostnames.
+ * It goes by the name alone: a public name that points to a private address gets through,
+ * because a clipper cannot look up where a name points.
+ */
 export function isSafeFetchUrl(raw: string): boolean {
 	let u: URL;
 	try { u = new URL(raw); } catch { return false; }
 	if (u.protocol !== 'https:') return false;
 	if (u.username || u.password) return false;
-	const h = u.hostname.toLowerCase();
+	// "localhost." with a final dot is the same machine as "localhost".
+	const h = u.hostname.toLowerCase().replace(/\.+$/, '');
 	if (!h || h.startsWith('[') || !h.includes('.')) return false;
 	if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan')) return false;
 	const v4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);

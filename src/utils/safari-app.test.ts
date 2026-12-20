@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { appConnected, captureThroughApp, IS_SAFARI_APP } from './safari-app';
+import { appConnected, askThroughApp, captureThroughApp, IS_SAFARI_APP } from './safari-app';
+import { waitingApi } from './waiting-api';
 
 const body = { url: 'https://example.com/a', title: 'A', site_name: 'Example', text: '# A', note: 'mine', via: 'chrome-clipper' as const };
 
@@ -68,6 +69,38 @@ describe('appConnected (READ-383)', () => {
 	});
 });
 
+describe('waiting saves through the app', () => {
+	const asked = (reply: (message: any) => unknown) => {
+		const sent: any[] = [];
+		return { sent, api: waitingApi(askThroughApp(async (message) => { sent.push(message); return reply(message); })) };
+	};
+	it('asks for the list and hands over a text, each as a message with the body the server takes', async () => {
+		const { sent, api } = asked((m) => ({ ok: true, status: 200, data: m.type === 'waiting' ? { items: [{ id: 'a', url: 'https://example.com/a' }] } : { ok: true, outcome: 'members_only' } }));
+		expect((await api.list({ codes: ['needs_text'], skip: ['b'] })).items).toEqual([{ id: 'a', url: 'https://example.com/a', title: '', created_at: undefined, code: 'needs_text' }]);
+		expect(await api.provideText('a', 'Text', 'Title', undefined, '<p>a</p>')).toMatchObject({ ok: true, outcome: 'members_only' });
+		await api.markUnreadable('a');
+		expect(sent).toEqual([
+			{ type: 'waiting', body: { codes: ['needs_text'], skip: ['b'] } },
+			{ type: 'provide', body: { item_id: 'a', text: 'Text', title: 'Title', html: '<p>a</p>', html_cleaned: 1 } },
+			{ type: 'provide', body: { item_id: 'a', outcome: 'unreadable' } },
+		]);
+	});
+	it('a page that is too much for the message or the server goes again as text only', async () => {
+		for (const fail of [() => { throw new Error('too big'); }, () => ({ ok: false, status: 503, error: 'down' })]) {
+			const { sent, api } = asked((m) => ('html' in m.body ? fail() : { ok: true, status: 200, data: {} }));
+			expect((await api.provideText('a', 'Text', '', undefined, '<p>a</p>')).ok).toBe(true);
+			expect(sent.map((m) => 'html' in m.body)).toEqual([true, false]);
+		}
+	});
+	it('passes a refusal on with its status, and an app without an answer has none', async () => {
+		expect(await asked(() => ({ ok: false, status: 401, error: 'not-connected' })).api.list()).toEqual({ ok: false, status: 401, items: [], error: 'not-connected' });
+		expect((await asked(() => undefined).api.list()).status).toBeUndefined();
+		const { sent, api } = asked(() => ({ ok: true }));
+		expect((await api.provideFeedText('f', 'x')).ok).toBe(false);
+		expect(sent).toEqual([]);
+	});
+});
+
 describe('the Safari build (READ-383)', () => {
 	const manifest = JSON.parse(readFileSync(new URL('../manifest.safari.json', import.meta.url), 'utf8'));
 
@@ -79,6 +112,18 @@ describe('the Safari build (READ-383)', () => {
 		expect(manifest.permissions).toContain('activeTab');
 		expect(manifest.host_permissions).toBeUndefined();
 		expect(manifest.content_scripts).toBeUndefined();
+	});
+	it('the Mac gets the same with a timer, every website and a script on lazyreader.app, and nothing else', () => {
+		const mac = JSON.parse(readFileSync(new URL('../manifest.safari-mac.json', import.meta.url), 'utf8'));
+		const { host_permissions, content_scripts, browser_specific_settings, permissions, ...rest } = mac;
+		const { permissions: phone, ...same } = manifest;
+		expect(rest).toEqual(same);
+		expect(permissions.filter((p: string) => !phone.includes(p))).toEqual(['alarms']);
+		expect(phone.every((p: string) => permissions.includes(p))).toBe(true);
+		expect(host_permissions).toEqual(['https://*/*', 'http://*/*']);
+		expect(content_scripts).toEqual([{ matches: ['https://lazyreader.app/*'], js: ['lazyreader-relay.js'], run_at: 'document_start' }]);
+		// Earlier versions have no storage.session, which remembers the tab that is open.
+		expect(browser_specific_settings).toEqual({ safari: { strict_min_version: '16.4' } });
 	});
 	it('has no settings page, so there is no second sign-in', () => {
 		expect(manifest.options_ui).toBeUndefined();

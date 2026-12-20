@@ -14,6 +14,7 @@ import { escapeHtml, unescapeValue } from '../utils/string-utils';
 import { loadTemplates, createDefaultTemplate } from '../managers/template-manager';
 import browser from '../utils/browser-polyfill';
 import { CONNECT_URL } from '../utils/reading-token';
+import { showSafariFinishRow } from '../managers/safari-finish-row';
 import { APP_OPEN_URL, IS_SAFARI_APP, appConnected } from '../utils/safari-app';
 import { addBrowserClassToHtml, detectBrowser } from '../utils/browser-detection';
 import { createElementWithClass } from '../utils/dom-utils';
@@ -367,6 +368,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 			}
 		}
 		const settingsButton = document.getElementById('open-settings');
+		if (IS_SAFARI_APP) void showSafariFinishRow();
 		if (settingsButton && IS_SAFARI_APP) {
 			settingsButton.hidden = true; // no Settings page in the Safari build (READ-383)
 		} else if (settingsButton) {

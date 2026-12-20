@@ -64,6 +64,7 @@ module.exports = (env, argv) => {
 			content: './src/content.ts',
 			background: './src/background.ts',
 			style: './src/style.scss',
+			'lazyreader-relay': './src/lazyreader-relay.ts',
 			...(isSafari ? {} : {
 				'content-loader': './src/content-loader.ts',
 				settings: './src/core/settings.ts',
@@ -72,8 +73,7 @@ module.exports = (env, argv) => {
 				highlighter: './src/highlighter.scss',
 				reader: './src/reader.scss',
 				'reader-script': './src/reader-script.ts',
-				offscreen: './src/offscreen.ts',
-				'lazyreader-relay': './src/lazyreader-relay.ts'
+				offscreen: './src/offscreen.ts'
 			})
 		},
 		output: {
@@ -193,6 +193,9 @@ module.exports = (env, argv) => {
 							  (isSafari ? "src/manifest.safari.json" : (isStore ? "src/manifest.store.json" : "src/manifest.chrome.json")), 
 						to: "manifest.json" 
 					},
+					// iPhone, iPad and Mac share this folder. The Mac app puts this one in the place of
+					// manifest.json when it is built: only there waiting saves are finished.
+					...(isSafari ? [{ from: "src/manifest.safari-mac.json", to: "manifest.mac.json" }] : []),
 					...(pageSaveOnly ? [
 						{ from: "LICENSE", to: "LICENSE", toType: "file" },
 						{ from: "THIRD-PARTY.txt", to: "THIRD-PARTY.txt", toType: "file" }

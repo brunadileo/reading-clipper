@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { checkFullText, isSafeFetchUrl, pickBestText } from './full-text-check';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -153,12 +153,13 @@ describe('checkFullText', () => {
 
 describe('isSafeFetchUrl', () => {
 	it.each(['http://example.com/a', 'file:///etc/passwd', 'https://localhost/a', 'https://127.0.0.1/a', 'https://10.0.0.5/a', 'https://192.168.1.2/a',
-		'https://172.20.0.1/a', 'https://169.254.169.254/a', 'https://[::1]/a', 'https://printer.local/a', 'https://intranet/a', 'https://u:p@example.com/a', 'nonsense'])('rejects %s', (u) => {
+		'https://172.20.0.1/a', 'https://169.254.169.254/a', 'https://[::1]/a', 'https://printer.local/a', 'https://intranet/a', 'https://localhost./a', 'https://router.internal./a', 'https://printer.local../a', 'https://127.0.0.1./a', 'https://intranet./a', 'https://u:p@example.com/a', 'nonsense'])('rejects %s', (u) => {
 		expect(isSafeFetchUrl(u)).toBe(false);
 	});
 	it('accepts public https', () => {
 		expect(isSafeFetchUrl('https://medium.com/@a/b-123')).toBe(true);
 		expect(isSafeFetchUrl('https://blog.example.co.uk/x?y=1')).toBe(true);
+		expect(isSafeFetchUrl('https://example.com./a')).toBe(true);
 	});
 });
 
@@ -433,12 +434,14 @@ describe('READ-48 all-sites grant', () => {
 		expect(shouldRun('alarm', emptyFinishState(), true, now, false)).toBe('no-access');
 		expect(shouldRun('now', emptyFinishState(), true, now, false)).toBe('no-access');
 		expect(shouldRun('alarm', emptyFinishState(), true, now, true)).toBeNull();
-		expect(shouldRun('alarm', emptyFinishState(), false, now, false)).toBe('no-token');
+		expect(shouldRun('alarm', emptyFinishState(), false, now, false)).toBe('no-access');
 	});
 	it('runFinisher does no fetch and no list call without the grant', async () => {
 		const { deps, fetched, provided } = setup({ items: [item(1)] });
-		const r = await runFinisher({ ...deps, hasAccess: async () => false }, 'alarm');
+		const hasToken = vi.fn(deps.hasToken);
+		const r = await runFinisher({ ...deps, hasToken, hasAccess: async () => false }, 'alarm');
 		expect(r.skipped).toBe('no-access');
+		expect(hasToken).not.toHaveBeenCalled();
 		expect(fetched).toEqual([]);
 		expect(provided).toEqual([]);
 	});
