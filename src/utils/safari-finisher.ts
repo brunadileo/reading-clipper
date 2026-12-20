@@ -138,6 +138,8 @@ async function run(trigger: FinishTrigger) {
  */
 export async function checkWaiting(due: 'now' | 'when due' = 'when due'): Promise<void> {
 	if (!isEnabled(await loadFinishState(store), true, SAFARI_STARTS_ON)) return;
+	// Before the time is written down, so that the first check does not have to wait once access is given.
+	if (!(await mayRead(FINISH_ORIGINS))) return;
 	const last = await store.get(CHECKED_KEY);
 	const since = Date.now() - (typeof last === 'number' ? last : 0);
 	if (due === 'when due' && since >= 0 && since < CHECK_GAP_MS) return;

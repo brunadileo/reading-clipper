@@ -117,12 +117,28 @@ describe('an automatic check in Safari on the Mac', () => {
 		expect(w.texts()).toHaveLength(SAFARI_TABS_PER_CHECK);
 		expect(w.did.map((d) => d.split(' ')[0])).toEqual(Array(SAFARI_TABS_PER_CHECK).fill(['open', 'close']).flat());
 	});
-	it('does nothing before someone turns it on, and nothing after they turn it off', async () => {
-		for (const saved of [undefined, { enabled: false }]) {
-			const w = safari({ waiting: waits(1), saved });
-			await soon((await load()).checkWaiting());
-			expect(w.sent).toEqual([]);
+	it('is on from the moment access is given, when nobody touched the switch', async () => {
+		const w = safari({ waiting: waits(1) });
+		w.allSites = false;
+		(await load()).initSafariFinisher();
+		// An hour of reading without access: the app is not even asked.
+		for (let i = 0; i < 12; i++) {
+			await vi.advanceTimersByTimeAsync(5 * 60_000);
+			w.tell('alarm', { name: 'waiting-saves-check' });
+			w.tell('updated', 1, { status: 'complete' });
 		}
+		await vi.advanceTimersByTimeAsync(1000);
+		expect([w.sent, w.did.filter((d) => d.startsWith('open'))]).toEqual([[], []]);
+		// Access given in Safari's own settings may come without a word. The next page is enough.
+		w.allSites = true;
+		w.tell('updated', 1, { status: 'complete' });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(w.texts()).toHaveLength(1);
+	});
+	it('does nothing after someone turned it off', async () => {
+		const w = safari({ waiting: waits(1), saved: { enabled: false } });
+		await soon((await load()).checkWaiting());
+		expect(w.sent).toEqual([]);
 	});
 	it('does not ask without access to every website, without a sign-in or without a window that is not private', async () => {
 		for (const change of [
@@ -260,7 +276,7 @@ describe('what starts a check', () => {
 
 describe('messages', () => {
 	it('the switch in the popup is kept and starts a check; no site can turn it', async () => {
-		const w = safari();
+		const w = safari({ saved: { enabled: false } });
 		(await load()).initSafariFinisher();
 		expect(await w.message({ action: 'finishSetEnabled', enabled: true }, SITE_TAB)).toBe('not taken');
 		expect(await w.message({ action: 'finishSetEnabled', enabled: true }, OWN_PAGE)).toEqual({ ok: true });
@@ -271,11 +287,18 @@ describe('messages', () => {
 		expect(w.local[FINISH_KEY].enabled).toBe(false);
 	});
 	it('"Finish now" on lazyreader.app reads more than a check does, with the switch off too; no other site may ask', async () => {
-		const w = safari({ waiting: waits(5) });
+		const w = safari({ waiting: waits(5), saved: { enabled: false } });
 		(await load()).initSafariFinisher();
 		const other = { id: 'own', url: 'https://evil.example/', tab: { url: 'https://evil.example/' } };
 		expect(await w.message({ action: 'finishNow' }, other)).toBe('not taken');
 		expect(await soon(w.message({ action: 'finishNow' }, SITE_TAB))).toMatchObject({ ok: true, result: { finished: 5 } });
 		expect(w.lists()).toEqual([{ codes: ['needs_text'], manual: true }]);
+	});
+	it('"Finish now" opens no tab without access', async () => {
+		const w = safari({ waiting: waits(1) });
+		w.allSites = false;
+		(await load()).initSafariFinisher();
+		expect(await soon(w.message({ action: 'finishNow' }, SITE_TAB))).toMatchObject({ result: { skipped: 'no-access' } });
+		expect([w.lists(), w.did.filter((d) => d.startsWith('open'))]).toEqual([[], []]);
 	});
 });

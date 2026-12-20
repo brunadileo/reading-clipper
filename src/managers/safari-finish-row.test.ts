@@ -39,12 +39,17 @@ describe('the popup row in Safari on the Mac', () => {
 		await open({ permissions: [] });
 		expect(row().hidden).toBe(true);
 	});
-	it('starts as the choice in safari-finish-options.ts says, and then as it was left', async () => {
-		const { SAFARI_STARTS_ON } = await import('../utils/safari-finish-options');
+	it('untouched, it is on once every website is allowed, and off before that', async () => {
 		await open();
-		expect([row().hidden, toggle().checked]).toEqual([false, SAFARI_STARTS_ON]);
+		expect([row().hidden, toggle().checked, line()]).toEqual([false, false, texts.finishRowHow.message]);
+		await open({ allowed: true });
+		expect([toggle().checked, line()]).toEqual([true, texts.finishRowHow.message]);
+	});
+	it('touched, it stays as it was left', async () => {
 		await open({ enabled: true });
-		expect(toggle().checked).toBe(true);
+		expect([toggle().checked, line()]).toEqual([true, texts.finishRowNeedsAccess.message]);
+		await open({ enabled: false, allowed: true });
+		expect(toggle().checked).toBe(false);
 	});
 	it('turned on, it asks for every website and tells the background', async () => {
 		const did = await open({ grants: true });

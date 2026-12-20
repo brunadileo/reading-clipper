@@ -4,5 +4,8 @@
 /** How many saves one automatic check reads at most, each in a tab of its own. A press on "Finish now" takes more. */
 export const SAFARI_TABS_PER_CHECK = 3;
 
-/** Whether the switch in the popup is on before anyone touched it. */
-export const SAFARI_STARTS_ON = false;
+/**
+ * Whether the switch in the popup is on before anyone touched it. It takes access to every
+ * website first: until that is given the switch shows off, and no tab is opened.
+ */
+export const SAFARI_STARTS_ON = true;

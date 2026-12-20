@@ -17,11 +17,12 @@ export async function showSafariFinishRow(): Promise<void> {
 	const line = document.getElementById('finish-row-line');
 	if (!row || !toggle || !line || !finishSupported()) return;
 
+	const mayReadAll = () => browser.permissions.contains({ origins: FINISH_ORIGINS }).catch(() => false);
 	const describe = async () => {
-		const allowed = await browser.permissions.contains({ origins: FINISH_ORIGINS }).catch(() => false);
-		line.textContent = getMessage(toggle.checked && !allowed ? 'finishRowNeedsAccess' : 'finishRowHow');
+		line.textContent = getMessage(toggle.checked && !(await mayReadAll()) ? 'finishRowNeedsAccess' : 'finishRowHow');
 	};
-	toggle.checked = isEnabled(await loadFinishState(store), true, SAFARI_STARTS_ON);
+	// Untouched and without access it shows off, so that the press that turns it on asks for access.
+	toggle.checked = isEnabled(await loadFinishState(store), await mayReadAll(), SAFARI_STARTS_ON);
 	await describe();
 	row.hidden = false;
 
