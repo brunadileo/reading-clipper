@@ -45,6 +45,7 @@ function safari(opts: { waiting?: Waiting[]; saved?: Partial<FinishState>; signe
 		lists: () => sent.filter((m) => m.type === 'waiting').map((m) => m.body),
 		message: (request: unknown, sender: unknown) => new Promise<any>((resolve) => { if (!tell('message', request, sender, resolve).includes(true)) resolve('not taken'); }),
 	};
+	const scripted = new Set<number>();
 	let last = 10;
 	Object.assign(h.api, {
 		runtime: {
@@ -55,7 +56,7 @@ function safari(opts: { waiting?: Waiting[]; saved?: Partial<FinishState>; signe
 		permissions: { contains: async ({ origins }: { origins: string[] }) => world.allSites && !origins.some((o) => world.refused.includes(o)), onAdded: event('access') },
 		alarms: { get: async () => (opts.alarm ? {} : undefined), create: (name: string, how: object) => { did.push(`alarm ${name} ${JSON.stringify(how)}`); }, onAlarm: event('alarm') },
 		windows: { getAll: async () => world.windows },
-		scripting: { executeScript: async () => [] },
+		scripting: { executeScript: async ({ target }: any) => { scripted.add(target.tabId); return []; } },
 		tabs: {
 			onUpdated: event('updated'), onActivated: event('activated'),
 			create: async (how: any) => {
@@ -68,7 +69,9 @@ function safari(opts: { waiting?: Waiting[]; saved?: Partial<FinishState>; signe
 			update: async (id: number, to: object) => { did.push(`update ${id} ${JSON.stringify(to)}`); },
 			remove: async (id: number) => { if (!tabs.delete(id)) throw new Error('no tab'); did.push(`close ${id}`); },
 			sendMessage: async (id: number, message: any) => {
-				if (message.action === 'ping') return true;
+				// Nobody listens there yet: no error, only no answer.
+				if (!scripted.has(id)) return undefined;
+				if (message.action === 'ping') return {};
 				world.whileRead(id);
 				return message.asMarkdown ? world.page(tabs.get(id)?.url ?? '') : { content: '<p>x</p>' };
 			},

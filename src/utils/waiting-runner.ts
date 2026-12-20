@@ -90,13 +90,11 @@ function nextPageLoaded(tabId: number): Promise<void> {
 // directly: make sure the content script is in the tab, then ask it.
 // `asMarkdown`: the page also gives its article as markdown.
 async function extractFromTab(tabId: number, asMarkdown: boolean): Promise<any> {
-	try {
-		await browser.tabs.sendMessage(tabId, { action: 'ping' });
-	} catch {
+	// A page without the script: Chrome and Firefox refuse the message, Safari gives no answer to it.
+	const isThere = async () => !!(await browser.tabs.sendMessage(tabId, { action: 'ping' }).catch(() => null));
+	if (!(await isThere())) {
 		await browser.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-		for (let i = 0; i < 8; i++) {
-			try { await browser.tabs.sendMessage(tabId, { action: 'ping' }); break; } catch { await new Promise((r) => setTimeout(r, 50)); }
-		}
+		for (let i = 0; i < 8 && !(await isThere()); i++) await new Promise((r) => setTimeout(r, 50));
 	}
 	return browser.tabs.sendMessage(tabId, { action: 'getPageContent', scrollToLoad: true, ...(asMarkdown ? { asMarkdown } : {}) });
 }
