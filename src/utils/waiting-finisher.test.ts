@@ -1252,6 +1252,14 @@ describe('videos that YouTube refuses do not stand in the way of articles', () =
 		await runFinisher(t.deps, 'alarm');
 		expect(t.store.data[FINISH_KEY]).toMatchObject(known);
 	});
+	it('a sync that begins during the check gets the videos from then on', async () => {
+		const t = setup({ items: [video(1), video(2), article], extract: () => full() });
+		t.deps.syncGoing = () => t.transcriptCalls.length > 0;
+		await runFinisher(t.deps, 'poll');
+		expect(t.transcriptCalls).toEqual(['vid00000001']);
+		expect(t.provided.map((p) => p.id)).toContain('i99');
+		expect(Object.keys(t.store.data[FINISH_KEY].triedAt)).toEqual([videos[0].id, 'i99']);
+	});
 	it('the check leaves videos to the sync it runs beside; a press asks for everything', async () => {
 		const t = setup({ items: [video(1), article], extract: () => full() });
 		t.deps.syncGoing = () => true;

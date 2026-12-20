@@ -406,9 +406,10 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 		// Written down before the read: a background that is stopped during it must not read the same save again minutes later.
 		const markTried = async (id: string) => { state.triedAt[id] = deps.now(); await save(); };
 		for (const item of todo) {
-			// YouTube refused in this run. Not the fault of this video: no attempt counted, not marked as tried,
-			// and it takes no place from the saves after it. One that is given up needs no read.
-			if (item.code === 'needs_transcript' && transcriptsOff && (state.attempts[item.id] ?? 0) < MAX_ITEM_ATTEMPTS) continue;
+			// YouTube refused in this run, or a sync began beside this check. Not the fault of this video: no
+			// attempt counted, not marked as tried, and it takes no place from the saves after it. One that is
+			// given up needs no read.
+			if (item.code === 'needs_transcript' && (transcriptsOff || (poll && deps.syncGoing?.())) && (state.attempts[item.id] ?? 0) < MAX_ITEM_ATTEMPTS) continue;
 			if (++taken > limit) break;
 			if (taken > 1) await deps.sleep(jitter(deps, 2000, 4000));
 			endIfStopped();

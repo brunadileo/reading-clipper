@@ -161,6 +161,16 @@ const isHidden = async (tabId: number): Promise<boolean> => {
 	try { return !!(await browser.tabs.get(tabId)).hidden; } catch { return false; }
 };
 
+/**
+ * Tells which tabs the clipper has open to read a waiting save. They close within seconds,
+ * so nothing else may use them.
+ */
+export async function openedToRead(): Promise<(tab: Tab) => boolean> {
+	let windowId: unknown;
+	try { windowId = (await session()?.get(OPEN_WINDOW_KEY))?.[OPEN_WINDOW_KEY]; } catch { /* none is known */ }
+	return (tab) => tab.id === runTab || (windowId !== undefined && tab.windowId === windowId);
+}
+
 // One at a time, and done before a run opens a tab of its own.
 let sweeping: Promise<void> = Promise.resolve();
 const closeLeftovers = (atStart: boolean): Promise<void> => (sweeping = sweeping.then(() => sweep(atStart)));
@@ -416,6 +426,10 @@ export async function makeDeps(pressed: boolean, stop: AbortSignal): Promise<Fin
 // step or a press can come while the check is at it: those wait for it and then run. The check
 // itself has nothing to add to a run that is going, and the next one is 5 minutes away.
 let inFlight: ReturnType<typeof runFinisher> | null = null;
+/** Settles when no run is finishing saves. A sync waits here first, so that the wait is not taken off its own time. */
+export async function finishFree(): Promise<void> {
+	while (inFlight) await inFlight.catch(() => {});
+}
 export async function runFinish(trigger: FinishTrigger, stop: AbortSignal) {
 	while (inFlight && trigger !== 'poll') await inFlight.catch(() => {});
 	if (inFlight) return { skipped: 'busy' as const, finished: 0, membersOnly: 0, unreadable: 0, retryLater: 0, transcriptsBlocked: false, stopped: null };

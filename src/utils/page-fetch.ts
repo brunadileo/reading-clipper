@@ -5,7 +5,7 @@
 // or a background tab opened for the run and closed after it), with the page's
 // own cookies; nothing of the page is read and no cookie value passes through here.
 import browser from './browser-polyfill';
-import { normalWindow, waitForComplete } from './waiting-runner';
+import { normalWindow, openedToRead, waitForComplete } from './waiting-runner';
 import { withTimeout } from './with-timeout';
 
 export interface PageFetchInit {
@@ -41,7 +41,9 @@ async function tabFor(pageUrl: string, origin: string): Promise<number> {
 	}
 	const open = await browser.tabs.query({ url: `${origin}/*` }).catch(() => []);
 	// Not one of a private window: the reader is signed in there as nobody, or as someone else.
-	const ready = open.find((t) => typeof t.id === 'number' && !t.incognito && t.status === 'complete' && !t.discarded);
+	// Nor one the 5 minute check is reading a save in, which closes under the request.
+	const beingRead = await openedToRead();
+	const ready = open.find((t) => typeof t.id === 'number' && !t.incognito && !beingRead(t) && t.status === 'complete' && !t.discarded);
 	if (ready?.id !== undefined) {
 		held = { tabId: ready.id, origin, own: false };
 		return ready.id;

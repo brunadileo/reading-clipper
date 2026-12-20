@@ -42,4 +42,10 @@ describe('the tab a request is sent from', () => {
 		expect(t.used).toEqual([9]);
 		expect(t.created).toEqual([]);
 	});
+	it('leaves the window alone in which a waiting save is being read', async () => {
+		const t = open([{ id: 2, incognito: false }], [{ id: 8, windowId: 70, status: 'complete' }, { id: 9, windowId: 2, status: 'complete' }]);
+		(globalThis as any).chrome.storage = { session: { get: async () => ({ 'finish:openWindowId': 70 }) } };
+		await pageRead(PAGE, 'x');
+		expect(t.used).toEqual([9]);
+	});
 });

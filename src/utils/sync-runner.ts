@@ -23,7 +23,7 @@ import { runLinkedinSync } from './linkedin-sync';
 import { runTiktokSync } from './tiktok-sync';
 import type { ListRunKind, ListRunResult } from './sync-list';
 import { finishSupported } from './finish-support';
-import { ownPageSender, runFinish, trustedSender } from './waiting-runner';
+import { finishFree, ownPageSender, runFinish, trustedSender } from './waiting-runner';
 import { IS_STORE_BUILD } from './store-build';
 import { runLimited, stoppable } from './job-limit';
 import { limitedFetchText } from './limited-fetch';
@@ -228,6 +228,7 @@ function buildJobs(manual: boolean): SyncJob[] {
 			id: 'finish',
 			name: 'Finish waiting articles',
 			enabled: async () => finishSupported() && !!(await loadReadingSettings()).token && isEnabled(await loadFinishState(store), true),
+			ready: finishFree,
 			run: async (stop) => finishLine(await runFinish(manual ? 'now' : 'alarm', stop)),
 		},
 		{
@@ -260,6 +261,7 @@ function wakeJob(): SyncJob {
 		id: 'finish',
 		name: 'Finish waiting articles',
 		enabled: async () => true,
+		ready: finishFree,
 		run: async (stop) => finishLine(await runFinish('wake-rerun', stop)),
 	};
 }

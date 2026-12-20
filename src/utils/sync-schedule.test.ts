@@ -29,6 +29,7 @@ function job(id: string, log: string[], over: Partial<SyncJob> & { fail?: boolea
 		id,
 		name: id,
 		enabled: over.enabled ?? (async () => true),
+		ready: over.ready,
 		run: over.run ?? (async () => {
 			log.push(`start:${id}`);
 			await Promise.resolve();
@@ -406,6 +407,23 @@ describe('a job that hangs', () => {
 		expect(log).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1);
 		expect((await run).ran).toEqual([{ id: 'hung', ok: false, message: expect.stringContaining('20 minutes') }, { id: 'next', ok: true, message: 'ok' }]);
+	});
+	it('the wait for its turn is not taken off its time', async () => {
+		const h = harness();
+		const log: string[] = [];
+		const minutes = (n: number) => new Promise<void>((resolve) => { setTimeout(resolve, n * 60_000); });
+		const late = job('late', log, { ready: () => minutes(19), run: async (stop) => { await minutes(19); return stop.aborted ? 'stopped' : 'ok'; } });
+		const run = runSequence([late], h.deps, 'alarm');
+		await vi.advanceTimersByTimeAsync(38 * 60_000);
+		expect((await run).ran).toEqual([{ id: 'late', ok: true, message: 'ok' }]);
+	});
+	it('a turn that never comes holds up neither the next job nor the lock', async () => {
+		const h = harness();
+		const log: string[] = [];
+		const run = runSequence([job('waits', log, { ready: () => new Promise(() => {}) }), job('next', log)], h.deps, 'alarm');
+		await vi.advanceTimersByTimeAsync(JOB_LIMIT_MS + JOB_GRACE_MS);
+		expect((await run).ran.map((r) => r.ok)).toEqual([false, true]);
+		expect(log).toEqual(['start:next', 'end:next']);
 	});
 	it('one that does not stop either is left behind, and the lock is free again', async () => {
 		const h = harness();

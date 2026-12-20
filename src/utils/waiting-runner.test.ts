@@ -1,7 +1,7 @@
 import { afterEach, describe, test, expect, vi } from 'vitest';
 import browser from './browser-polyfill';
 import { ReadGivenUp } from './waiting-finisher';
-import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, runFinish } from './waiting-runner';
+import { closeRunTab, fetchPage, initWaitingRunner, makeDeps, openedToRead, runFinish } from './waiting-runner';
 
 const BLANK = 'moz-extension://id/blank.html';
 const PAGES = 'finish:hiddenPages';
@@ -81,6 +81,14 @@ describe('where a page is opened to be read', () => {
 		expect(did.slice(-2)).toEqual(['about:blank', 'tab closed']);
 		await deps.openForExtraction!(url);
 		expect(did.slice(-4)).toEqual(['tab opened', 'tab hidden', url, BLANK]);
+	});
+	test('the hidden tab is known as one opened to read, for as long as the run has it', async () => {
+		firefox(true);
+		await (await makeDeps(false, going)).openForExtraction!(url);
+		const ours = { id: (await api.tabs.create.mock.results[0].value).id } as any;
+		expect([(await openedToRead())(ours), (await openedToRead())({ id: 99 } as any)]).toEqual([true, false]);
+		await closeRunTab();
+		expect((await openedToRead())(ours)).toBe(false);
 	});
 	for (const [name, spoil] of [
 		['still shows the last page', (page: any) => { page.url = url; }],

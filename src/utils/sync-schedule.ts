@@ -121,6 +121,8 @@ export interface SyncJob {
 	id: string;
 	name: string;
 	enabled: () => Promise<boolean>;
+	// What the job has to wait for before it can start. This time does not count as its own.
+	ready?: () => Promise<void>;
 	// Returns a short result line. Throwing counts as this job's failure only.
 	// `stop` is aborted when the job has used up its time.
 	run: (stop: AbortSignal) => Promise<string>;
@@ -146,6 +148,12 @@ let inFlight = false;
 
 /** A sync is going now. */
 export const syncGoing = (): boolean => inFlight;
+
+/** One job with its time limit. Waiting for its turn has a limit of its own, so a wait that never ends holds nothing up for good. */
+async function runJob(job: SyncJob): Promise<string> {
+	if (job.ready) await runLimited(job.ready);
+	return runLimited(job.run);
+}
 
 /** Nothing runs any more: the stored flag goes, best-effort. */
 async function clearRunning(store: SyncStore): Promise<void> {
@@ -210,7 +218,7 @@ export async function runSequence(
 			state.lastAttemptAt = deps.now();
 			await save();
 			try {
-				const message = await runLimited(job.run);
+				const message = await runJob(job);
 				out.ran.push({ id: job.id, ok: true, message });
 				lines.push(`${job.name}: ${message}`);
 			} catch (e) {
@@ -222,7 +230,7 @@ export async function runSequence(
 		if (opts.wakeJob && await takePendingWake(deps.store)) {
 			if (active.length > 0) await deps.sleep(JOB_PAUSE_MS);
 			try {
-				const message = await runLimited(opts.wakeJob.run);
+				const message = await runJob(opts.wakeJob);
 				out.ran.push({ id: opts.wakeJob.id, ok: true, message });
 				lines.push(`${opts.wakeJob.name}: ${message}`);
 			} catch (e) {
