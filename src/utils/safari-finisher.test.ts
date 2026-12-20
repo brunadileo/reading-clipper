@@ -321,6 +321,20 @@ describe('the notice before the first tab', () => {
 			expect(w.did).toEqual([]);
 		}
 	});
+	it('access given minutes after the notice keeps the gap; access that comes with the switch does not', async () => {
+		const w = safari({ waiting: waits(1), saved: { enabled: false } });
+		w.local[TOLD_KEY] = Date.now();
+		(await load()).initSafariFinisher();
+		w.tell('access', {});
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(w.sent).toEqual([]);
+		await w.message({ action: 'finishSetEnabled', enabled: true }, OWN_PAGE);
+		await vi.advanceTimersByTimeAsync(30_000);
+		const asked = w.lists().length;
+		w.tell('access', {});
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(w.lists().length).toBe(asked + 1);
+	});
 	it('turning it on in the popup counts as told', async () => {
 		const w = safari({ waiting: waits(1), told: false, saved: { enabled: false } });
 		(await load()).initSafariFinisher();
@@ -348,6 +362,7 @@ describe('what starts a check', () => {
 		expect(await after('updated', 1, { status: 'loading' })).toBe(0);
 		expect(await after('updated', 1, { status: 'complete' })).toBe(1);
 		expect(await after('access', {})).toBe(1);
+		// Not right after the notice, see below.
 	});
 	it('an alarm that is there already is not made again', async () => {
 		const w = safari({ alarm: true });

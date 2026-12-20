@@ -37,7 +37,7 @@ async function open(opts: { permissions?: string[]; enabled?: boolean | null; al
 const press = async () => { toggle().click(); await new Promise((r) => setTimeout(r, 0)); };
 
 beforeEach(() => { vi.resetModules(); vi.stubGlobal('SAFARI_APP', true); });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('the popup row in Safari on the Mac', () => {
 	it('is not there on the iPhone and iPad', async () => {
@@ -60,16 +60,44 @@ describe('the popup row in Safari on the Mac', () => {
 		await open({ enabled: true });
 		expect([toggle().checked, line()]).toEqual([false, texts.finishRowNeedsAccess.message]);
 	});
+	const toldAt = async () => (await h.api.storage.local.get('finish:toldAt'))['finish:toldAt'];
 	it('says once that it is on and opens tabs, and takes the mark off the button', async () => {
+		vi.useFakeTimers();
 		await open({ allowed: true, told: false });
 		expect([toggle().checked, line(), marks]).toEqual([true, texts.finishRowNotice.message, ['']]);
-		expect((await h.api.storage.local.get('finish:toldAt'))['finish:toldAt']).toBeGreaterThan(1);
+		// Not read yet: a popup that closes itself after a save is gone within 1.5 s.
+		await vi.advanceTimersByTimeAsync(4000);
+		expect(await toldAt()).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await toldAt()).toBeGreaterThan(1);
+		vi.useRealTimers();
 		await (await import('./safari-finish-row')).showSafariFinishRow();
 		expect(line()).toBe(texts.finishRowHow.message);
 	});
+	it('counts as read at once when she points at the row or reaches it with the keyboard', async () => {
+		for (const event of ['pointerenter', 'focusin']) {
+			await open({ allowed: true, told: false });
+			row().dispatchEvent(new Event(event));
+			await new Promise((r) => setTimeout(r, 0));
+			expect(await toldAt()).toBeGreaterThan(1);
+		}
+	});
+	it('never in a popup that the quick clip opened', async () => {
+		vi.useFakeTimers();
+		await open({ allowed: true, told: false });
+		(await import('./safari-finish-row')).popupForQuickClip();
+		row().dispatchEvent(new Event('pointerenter'));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await toldAt()).toBeUndefined();
+		vi.useRealTimers();
+	});
 	it('without access it has not told yet: the switch showed off', async () => {
+		vi.useFakeTimers();
 		await open({ told: false });
-		expect((await h.api.storage.local.get('finish:toldAt'))['finish:toldAt']).toBeUndefined();
+		row().dispatchEvent(new Event('pointerenter'));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(await toldAt()).toBeUndefined();
+		vi.useRealTimers();
 	});
 	it('turned on, it asks for every website and tells the background', async () => {
 		const did = await open({ grants: true });

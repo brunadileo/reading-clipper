@@ -6,6 +6,11 @@
 import { canFinishArticles, IN_SAFARI_APP } from './utils/finish-support';
 import { CLIPPER_FINISH_ATTR, CLIPPER_PROTOCOL, CONNECT_RESULT_TYPE, LAZYREADER_ORIGIN as ORIGIN, parseConnectMessage } from './utils/reading-token';
 
+// For the Waiting page: the flag is there now.
+const FINISH_READY_TYPE = 'lazyreader:clipper-finish-ready';
+const ASK_TRIES = 5;
+const ASK_AGAIN_MS = 1000;
+
 if (location.origin === ORIGIN && window.top === window) {
 	// In Safari the app holds the sign-in, so there is no browser to connect and no token to take.
 	if (!IN_SAFARI_APP) document.documentElement.setAttribute('data-lazyreader-clipper', CLIPPER_PROTOCOL);
@@ -14,10 +19,20 @@ if (location.origin === ORIGIN && window.top === window) {
 		const canFinish = () => document.documentElement.setAttribute(CLIPPER_FINISH_ATTR, '1');
 		if (!IN_SAFARI_APP) canFinish();
 		// Safari can allow the clipper on this site and no other. A press would then do nothing, so there is no button.
-		else chrome.runtime.sendMessage({ action: 'finishReady' }, (reply) => {
-			void chrome.runtime.lastError;
-			if (reply?.ready) canFinish();
-		});
+		// Its background can be slow to start and miss the first question: it is asked again, and the page is told
+		// when the answer comes, since it may have looked for the flag already.
+		else {
+			const ask = (tries: number) => chrome.runtime.sendMessage({ action: 'finishReady' }, (reply) => {
+				if (chrome.runtime.lastError || !reply) {
+					if (tries > 1) setTimeout(() => ask(tries - 1), ASK_AGAIN_MS);
+					return;
+				}
+				if (!reply.ready) return;
+				canFinish();
+				window.postMessage({ type: FINISH_READY_TYPE }, ORIGIN);
+			});
+			ask(ASK_TRIES);
+		}
 	}
 	window.addEventListener('message', (event: MessageEvent) => {
 		if (event.origin !== ORIGIN || event.source !== window) return;

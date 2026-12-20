@@ -206,7 +206,12 @@ export async function checkWaiting(due: 'now' | 'when due' = 'when due'): Promis
 	await run('poll').catch((e) => console.warn('The check for waiting saves did not finish.', e));
 }
 
+// The switch was turned on in the popup within this time. Safari may ask for access only then.
+const JUST_TURNED_ON_MS = 2 * 60_000;
+let turnedOnAt = -Infinity;
+
 async function setEnabled(enabled: boolean): Promise<void> {
+	if (enabled) turnedOnAt = Date.now();
 	const state = await loadFinishState(store);
 	state.enabled = enabled;
 	await saveFinishState(store, state);
@@ -225,8 +230,9 @@ export function initSafariFinisher(): void {
 	})();
 	browser.alarms.onAlarm.addListener((alarm) => { if (alarm.name === CHECK_ALARM) void checkWaiting(); });
 	browser.tabs.onUpdated.addListener((_id, change) => { if (change.status === 'complete') void checkWaiting(); });
-	// Access that was just given: no need to wait for the next check.
-	browser.permissions.onAdded?.addListener(() => void checkWaiting('now'));
+	// Access given right after the switch was turned on: no need to wait for the next check. Any
+	// other access keeps the minutes after the notice, which are there to turn it off.
+	browser.permissions.onAdded?.addListener(() => void checkWaiting(Date.now() - turnedOnAt < JUST_TURNED_ON_MS ? 'now' : 'when due'));
 
 	browser.runtime.onMessage.addListener((request: unknown, sender: unknown, sendResponse: (r?: any) => void): true | undefined => {
 		const req = request as { action?: string; enabled?: boolean } | null;

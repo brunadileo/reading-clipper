@@ -14,7 +14,7 @@ import { escapeHtml, unescapeValue } from '../utils/string-utils';
 import { loadTemplates, createDefaultTemplate } from '../managers/template-manager';
 import browser from '../utils/browser-polyfill';
 import { CONNECT_URL } from '../utils/reading-token';
-import { showSafariFinishRow } from '../managers/safari-finish-row';
+import { popupForQuickClip, showSafariFinishRow } from '../managers/safari-finish-row';
 import { APP_OPEN_URL, IS_SAFARI_APP, appConnected } from '../utils/safari-app';
 import { addBrowserClassToHtml, detectBrowser } from '../utils/browser-detection';
 import { createElementWithClass } from '../utils/dom-utils';
@@ -249,6 +249,7 @@ function setupStorageListeners() {
 function setupMessageListeners() {
 	browser.runtime.onMessage.addListener((request: any, sender: browser.Runtime.MessageSender, sendResponse: (response?: any) => void) => {
 		if (request.action === "triggerQuickClip") {
+			popupForQuickClip();
 			if (onLazyReaderPage) {
 				sendResponse({success: false, error: 'lazyreader.app page'});
 				return true;
