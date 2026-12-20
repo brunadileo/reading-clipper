@@ -198,6 +198,8 @@ module.exports = (env, argv) => {
 						{ from: "THIRD-PARTY.txt", to: "THIRD-PARTY.txt", toType: "file" }
 					] : []),
 					{ from: "src/popup.html", to: "popup.html" },
+					// The page the hidden reading tab starts and rests on (waiting-runner.ts).
+					...(isFirefox ? [{ from: "src/blank.html", to: "blank.html" }] : []),
 					...(isSafari ? [] : [
 						{ from: "src/offscreen.html", to: "offscreen.html" },
 						{ from: "src/side-panel.html", to: "side-panel.html" },

@@ -6,7 +6,7 @@ import { createWaitingApi, endpointUrl, parseWaitingItems } from './waiting-api'
 import { FEED_MAX_BYTES, feedTextFits, isCheckPageTitle, pickFeedText } from './feed-read';
 import type { WaitingApi, WaitingItem, ProvideResult } from './waiting-api';
 import {
-	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
+	AUTO_LIMIT, AUTO_MIN_GAP_MS, cleanTitle, describeFinishStatus, FINISH_KEY, NOW_LIMIT, emptyFinishState, ITEM_RETRY_MS, LAST_TRY_AFTER_MS, ReadGivenUp, pruneAttempts, runFinisher, saveFinishState, loadFinishState, shouldRun, TRANSCRIPT_PAUSE_MS, youtubeVideoId,
 	type FinisherDeps,
 } from './waiting-finisher';
 import { PREVIEW_NOTE } from './substack-sync';
@@ -20,7 +20,7 @@ const video = (i: number): WaitingItem => ({ id: `v${i}`, url: `https://www.yout
 function setup(opts: {
 	items?: WaitingItem[];
 	state?: any;
-	pages?: (url: string) => { status: number; html: string; finalUrl?: string } | Error;
+	pages?: (url: string) => { status: number; html: string; finalUrl?: string; isFile?: boolean } | Error;
 	extract?: (html: string) => string;
 	// READ-249: the title Defuddle reads from the fetched page, and the window tab's title.
 	pageTitle?: string;
@@ -1049,8 +1049,8 @@ describe('the 5 minute check', () => {
 		t.advance(5 * MIN);
 		await runFinisher(t.deps, 'poll');
 		expect(during).toBe(before);
-		opts.list = { ok: false, status: 401 };
-		expect((await runFinisher(t.deps, 'poll')).stopped).toBe('token');
+		opts.list = { ok: false, status: 503 };
+		expect((await runFinisher(t.deps, 'poll')).stopped).toBe('error');
 		expect(row()).toBe(before);
 	});
 	it('a switch flipped during the run stays flipped', async () => {
@@ -1149,5 +1149,55 @@ describe('what Settings says about a check that finished a save', () => {
 		t.advance(20 * MIN);
 		await runFinisher(t.deps, 'alarm');
 		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.store.data[FINISH_KEY].lastRunAt)).not.toContain('check');
+	});
+});
+
+describe('reads that must not cost a save', () => {
+	const HOUR = ITEM_RETRY_MS;
+	it('a page that was taken over: the cut text is not sent and the try is not counted', async () => {
+		const t = setup({ items: [item(1)], extract: () => full(120) + ' Subscribe to continue reading this story' });
+		t.deps.openForExtraction = async () => { throw new ReadGivenUp('taken'); };
+		for (let i = 0; i < 4; i++) { await runFinisher(t.deps, 'poll'); t.advance(HOUR); }
+		expect(t.fetched).toHaveLength(4);
+		expect(t.provided).toEqual([]);
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({});
+	});
+	it('a file is not opened', async () => {
+		const t = setup({ items: [item(1)], pages: () => ({ status: 200, html: '', isFile: true }) });
+		await runFinisher(t.deps, 'poll');
+		expect(t.opened).toEqual([]);
+		expect(t.store.data[FINISH_KEY].attempts).toEqual({ i1: 1 });
+	});
+	it('without a window to read in, automatic runs wait and ask nothing; a press goes ahead', async () => {
+		const t = setup({ items: [item(1)], extract: () => full() });
+		t.deps.hasWindow = async () => false;
+		for (const trigger of ['poll', 'alarm', 'push'] as const) expect((await runFinisher(t.deps, trigger)).skipped).toBe('no-window');
+		expect(t.listed).toEqual([]);
+		expect((await runFinisher(t.deps, 'now')).finished).toBe(1);
+	});
+	it('saves that rest do not take the places of others', async () => {
+		const resting = Array.from({ length: 15 }, (_, i) => item(i + 1));
+		const ids = Object.fromEntries(resting.map((i) => [i.id, 2]));
+		const t = setup({ items: [...resting, item(16)], extract: () => full(), state: { attempts: ids, triedAt: Object.fromEntries(resting.map((i) => [i.id, 9_000_000])) } });
+		await runFinisher(t.deps, 'poll');
+		expect(t.provided.map((p) => p.id)).toEqual(['i16']);
+	});
+});
+
+describe('a check that is turned away because of the token', () => {
+	it('says so in Settings until a check or a run gets through', async () => {
+		const opts: Parameters<typeof setup>[0] = { items: [], list: { ok: false, status: 401 } };
+		const t = setup(opts);
+		const line = () => describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now());
+		await runFinisher(t.deps, 'poll');
+		expect(line()).toBe('Last check failed: Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
+		opts.list = { ok: true };
+		await runFinisher(t.deps, 'poll');
+		expect(line()).toBe('No run yet');
+	});
+	it('other failures stay out of the row, since the next check is minutes away', async () => {
+		const t = setup({ items: [], list: { ok: false, status: 503 } });
+		await runFinisher(t.deps, 'poll');
+		expect(describeFinishStatus(t.store.data[FINISH_KEY], true, t.deps.now())).toBe('No run yet');
 	});
 });

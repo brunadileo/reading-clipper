@@ -57,6 +57,8 @@ export interface FinishState {
 	checkAliveAt: number | null;
 	// When the 5 minute check last finished a save. The only thing Settings tells about it.
 	checkFinishedAt: number | null;
+	// The last check was turned away because of the token. Only a person can fix that, so Settings says it.
+	checkRefused: boolean;
 	// When a run last gave up on YouTube transcripts because YouTube refused them or did not answer.
 	transcriptsOffAt: number | null;
 	lastRunAt: number | null;
@@ -81,6 +83,7 @@ export const emptyFinishState = (): FinishState => ({
 	lastAttemptAt: null,
 	checkAliveAt: null,
 	checkFinishedAt: null,
+	checkRefused: false,
 	transcriptsOffAt: null,
 	lastRunAt: null,
 	lastResult: null,
@@ -102,6 +105,8 @@ export interface FetchedPage {
 	status: number;
 	html: string;
 	finalUrl: string;
+	// The answer is a file (a PDF, a download), not a page. Opening it would only start a download.
+	isFile?: boolean;
 }
 
 export interface PageText {
@@ -110,6 +115,12 @@ export interface PageText {
 	pageHtml?: string;
 }
 
+/**
+ * Thrown by a page reader that had to stop for a reason that is not the save's: nothing it
+ * has so far may be sent, and the try does not count as a failure.
+ */
+export class ReadGivenUp extends Error {}
+
 export interface FinisherDeps {
 	store: SyncStore;
 	api: WaitingApi;
@@ -117,6 +128,8 @@ export interface FinisherDeps {
 	hasToken: () => Promise<boolean>;
 	// True when the all-sites grant is held (always true in the default build). Omitted means yes.
 	hasAccess?: () => Promise<boolean>;
+	// False when there is no window in which a page could be read unnoticed. Automatic runs then wait. Omitted means yes.
+	hasWindow?: () => Promise<boolean>;
 	// Service-worker fetch with credentials 'include'. Throws on network failure.
 	fetchPage: (url: string) => Promise<FetchedPage>;
 	// HTML to article text (Defuddle in the offscreen document).
@@ -137,7 +150,7 @@ export interface FinisherDeps {
 }
 
 export interface FinishResult {
-	skipped: 'disabled' | 'no-token' | 'no-access' | 'busy' | 'throttled' | null;
+	skipped: 'disabled' | 'no-token' | 'no-access' | 'busy' | 'throttled' | 'no-window' | null;
 	finished: number;
 	membersOnly: number;
 	unreadable: number;
@@ -201,9 +214,11 @@ export function pruneTriesAfterPoll(triedAt: Record<string, number>, items: Wait
 	return { ...pruneAttempts(triedAt, items), ...Object.fromEntries(recent) };
 }
 
+const TOKEN_REFUSED = 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.';
+
 /** Check a LazyReader answer; stop the run on 401, 429, 5xx or no answer. */
 function guard(r: { ok: boolean; status?: number; error?: string }): void {
-	if (r.status === 401) throw new StopRun('token', 'Lazy Reader did not accept the token. Copy it again from Lazy Reader, Settings.');
+	if (r.status === 401) throw new StopRun('token', TOKEN_REFUSED);
 	if (r.status === 429) throw new StopRun('rate-limited', 'Lazy Reader asked us to slow down. Next run retries.');
 	if ((r.status ?? 0) >= 500 || (!r.ok && r.status === undefined)) throw new StopRun('error', r.error || 'Lazy Reader could not be reached. Next run retries.');
 }
@@ -235,8 +250,10 @@ async function gatherText(deps: FinisherDeps, url: string): Promise<PageText> {
 	let fetchedTitle = '';
 	let fetchedHtml = '';
 	let stop = false;
+	let isFile = false;
 	try {
 		const page = await deps.fetchPage(url);
+		isFile = !!page.isFile;
 		// Gone, or redirected to a link we must not read: no window either,
 		// since the window would follow the same redirect.
 		if (page.status === 404 || page.status === 410 || !isSafeFetchUrl(page.finalUrl || url)) stop = true;
@@ -251,11 +268,12 @@ async function gatherText(deps: FinisherDeps, url: string): Promise<PageText> {
 		fetchedTitle = '';
 	}
 	if (stop) return { text: '', title: '' };
-	if (checkFullText(fetched).ok || !deps.openForExtraction) return { text: fetched, title: cleanTitle(fetchedTitle, url), pageHtml: fetchedHtml };
+	if (checkFullText(fetched).ok || isFile || !deps.openForExtraction) return { text: fetched, title: cleanTitle(fetchedTitle, url), pageHtml: fetchedHtml };
 	let opened: PageText | null = null;
 	try {
 		opened = await deps.openForExtraction(url);
-	} catch {
+	} catch (e) {
+		if (e instanceof ReadGivenUp) throw e;
 		opened = null;
 	}
 	const openedText = (opened?.text ?? '').trim();
@@ -316,6 +334,7 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 	const hasToken = await deps.hasToken();
 	const hasAccess = deps.hasAccess ? await deps.hasAccess() : true;
 	result.skipped = shouldRun(trigger, state, hasToken, deps.now(), hasAccess);
+	if (!result.skipped && trigger !== 'now' && deps.hasWindow && !(await deps.hasWindow())) result.skipped = 'no-window';
 	if (result.skipped) return result;
 
 	const poll = trigger === 'poll';
@@ -452,7 +471,16 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 				continue;
 			}
 
-			const { text, title, pageHtml } = await gatherText(deps, item.url);
+			let page: PageText;
+			try {
+				page = await gatherText(deps, item.url);
+			} catch (e) {
+				if (!(e instanceof ReadGivenUp)) throw e;
+				result.retryLater++;
+				await save();
+				continue;
+			}
+			const { text, title, pageHtml } = page;
 			if (!text || countWords(text) === 0) {
 				state.attempts[item.id] = (state.attempts[item.id] ?? 0) + 1;
 				if (state.attempts[item.id] >= MAX_ITEM_ATTEMPTS) {
@@ -470,10 +498,12 @@ export async function runFinisher(deps: FinisherDeps, trigger: FinishTrigger): P
 			await save();
 		}
 		if (!poll) state.lastError = null;
+		state.checkRefused = false;
 	} catch (e) {
 		const stop = e instanceof StopRun ? e : new StopRun('error', e instanceof Error ? e.message : String(e));
 		result.stopped = stop.reason;
 		if (!poll) state.lastError = stop.message;
+		state.checkRefused = poll && stop.reason === 'token';
 	}
 	if (poll) {
 		state.checkAliveAt = null;
@@ -504,6 +534,7 @@ function finishStatusLine(s: FinishState, hasToken: boolean, now: number, hasAcc
 	if (!hasAccess) return 'Off until you allow access to the sites you save from.';
 	if (!isEnabled(s, hasToken)) return 'Off';
 	if (isFinishing(s, now)) return 'Finishing...';
+	if (s.checkRefused) return `last check failed: ${TOKEN_REFUSED}`;
 	// Only a check that finished something since the last run has news.
 	const checked = s.checkFinishedAt !== null && s.checkFinishedAt > (s.lastRunAt ?? 0) ? `finished a save ${ago(now - s.checkFinishedAt)}` : '';
 	if (s.lastRunAt === null && checked) return checked;
