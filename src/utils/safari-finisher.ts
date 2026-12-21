@@ -14,7 +14,8 @@ import { runLimited } from './job-limit';
 import { REQUEST_LIMIT_MS } from './limited-fetch';
 import { startBeating } from './run-alive';
 import { appConnected, askThroughApp, type NativeSend } from './safari-app';
-import { SAFARI_STARTS_ON, SAFARI_TABS_PER_CHECK, TOLD_KEY } from './safari-finish-options';
+import { markNoticeRead, noticeReadAt } from './safari-finish-notice';
+import { SAFARI_STARTS_ON, SAFARI_TABS_PER_CHECK } from './safari-finish-options';
 import { waitingApi } from './waiting-api';
 import { FINISH_ORIGINS, isEnabled, loadFinishState, nothingDone, ReadGivenUp, saveFinishState, type FetchedPage, type FinisherDeps, type FinishResult, type FinishTrigger, type PageText } from './waiting-finisher';
 import { fetchPage, forget, normalWindow, ownPageSender, readArticle, remember, runFinish, stopWith, trustedSender, type OpenPage } from './waiting-runner';
@@ -54,10 +55,8 @@ async function mayReadPage(url: string | undefined): Promise<boolean> {
 	return mayRead([`${protocol}//${hostname}/*`]);
 }
 
-const told = async () => typeof (await store.get(TOLD_KEY)) === 'number';
-
-/** Whether tabs may open: every website is allowed, and the popup has said what will happen. */
-const ready = async () => (await mayRead(FINISH_ORIGINS)) && (await told());
+/** Whether tabs may open: every website is allowed, and the notice in the popup was read. */
+const ready = async () => (await mayRead(FINISH_ORIGINS)) && (await noticeReadAt()) !== null;
 
 /** The page in a new tab behind the open one, without sound. */
 async function openTabBehind(url: string): Promise<OpenPage | null> {
@@ -193,14 +192,15 @@ export async function checkWaiting(due: 'now' | 'when due' = 'when due'): Promis
 	if (!isEnabled(await loadFinishState(store), true, SAFARI_STARTS_ON)) return;
 	// Before the time is written down, so that the first check does not have to wait once access is given.
 	if (!(await mayRead(FINISH_ORIGINS))) return;
-	if (!(await told())) {
+	const noticeAt = await noticeReadAt();
+	if (noticeAt === null) {
 		// Safari has no notifications for an extension. A mark on the button asks for a look at the popup.
 		await browser.action.setBadgeText({ text: '1' });
 		return;
 	}
 	// Counted from the notice too, which leaves time to turn it off before the first tab.
-	const last = Math.max(...(await Promise.all([store.get(CHECKED_KEY), store.get(TOLD_KEY)])).map((at) => (typeof at === 'number' ? at : 0)));
-	const since = Date.now() - last;
+	const checkedAt = await store.get(CHECKED_KEY);
+	const since = Date.now() - Math.max(noticeAt, typeof checkedAt === 'number' ? checkedAt : 0);
 	if (due === 'when due' && since >= 0 && since < CHECK_GAP_MS) return;
 	await store.set(CHECKED_KEY, Date.now());
 	await run('poll').catch((e) => console.warn('The check for waiting saves did not finish.', e));
@@ -216,7 +216,7 @@ async function setEnabled(enabled: boolean): Promise<void> {
 	state.enabled = enabled;
 	await saveFinishState(store, state);
 	// Whoever turns it on has just read what it does, right beside the switch.
-	if (enabled && !(await told())) await store.set(TOLD_KEY, Date.now());
+	if (enabled) await markNoticeRead();
 }
 
 /** Nothing happens on the iPhone and iPad: their manifest has no alarms (finish-support.ts). */

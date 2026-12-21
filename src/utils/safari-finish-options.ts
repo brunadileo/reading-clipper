@@ -9,9 +9,3 @@ export const SAFARI_TABS_PER_CHECK = 3;
  * website first: until that is given the switch shows off, and no tab is opened.
  */
 export const SAFARI_STARTS_ON = true;
-
-/**
- * Where the clipper keeps when the popup told, once, that articles will open in tabs. Access
- * can be given without seeing the switch, so until this is there no tab is opened.
- */
-export const TOLD_KEY = 'finish:toldAt';
